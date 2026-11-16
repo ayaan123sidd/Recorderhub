@@ -280,8 +280,9 @@ function SalestrailCallsInner() {
   const [repCategory, setRepCategory] = useState('Teams');
   const [subFilter, setSubFilter] = useState('All Teams');
   const [searchQuery, setSearchQuery] = useState('');
-  const [anomalyFilter, setAnomalyFilter] = useState<'all' | 'short_calls' | 'recordings' | 'sim' | 'whatsapp' | 'unanswered' | 'long_calls' | 'mismatch' | 'bookmarked'>('all');
+  const [anomalyFilter, setAnomalyFilter] = useState<'all' | 'short_calls' | 'recordings' | 'sim' | 'whatsapp' | 'unanswered' | 'long_calls' | 'mismatch' | 'bookmarked' | 'verified_leads' | 'non_crm'>('all');
   const [audioCacheVer, setAudioCacheVer] = useState(0);
+  const [isVerifyingWeek, setIsVerifyingWeek] = useState(false);
 
   // Super Admin: Add & Edit Call Modals State
   const [isAddCallModalOpen, setIsAddCallModalOpen] = useState(false);
@@ -521,6 +522,31 @@ function SalestrailCallsInner() {
     }
   };
 
+  const handleVerifyPastWeekCalls = async () => {
+    setIsVerifyingWeek(true);
+    setCallsToast({ message: 'Scanning & verifying past 7 days of calls with Pharmlly CRM...', type: 'success' });
+    try {
+      const res = await fetch('/api/v1/crm/verify-week', { method: 'POST' });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        setCallsToast({
+          message: `✓ 1-Week Pharmlly Sync Complete! ${data.verifiedLeadsCalls} calls matched CRM leads, ${data.unverifiedCalls} non-CRM calls identified.`,
+          type: 'success',
+        });
+        fetchCalls();
+      } else {
+        setCallsToast({
+          message: data.error || data.message || 'Failed to verify calls with Pharmlly. Check your API keys in Settings or .env.',
+          type: 'error',
+        });
+      }
+    } catch (err: any) {
+      setCallsToast({ message: err.message || 'Error executing week verification', type: 'error' });
+    } finally {
+      setIsVerifyingWeek(false);
+    }
+  };
+
   const handleRepCategoryChange = (cat: string) => {
     setRepCategory(cat);
     setCurrentPage(1);
@@ -559,6 +585,9 @@ function SalestrailCallsInner() {
     simCount: 0,
     waCount: 0,
     mismatchCount: 0,
+    verifiedLeadsCount: 0,
+    nonCrmCount: 0,
+    unverifiedCrmCount: 0,
   });
 
   const isFetchingCounselorsRef = useRef(false);
@@ -1505,6 +1534,16 @@ function SalestrailCallsInner() {
             )}
 
             <button
+              onClick={handleVerifyPastWeekCalls}
+              disabled={isVerifyingWeek}
+              className="flex items-center space-x-2 bg-indigo-50 border border-indigo-200 hover:bg-indigo-100 text-indigo-700 font-semibold px-4 py-2.5 rounded-xl text-xs shadow-xs transition-all cursor-pointer disabled:opacity-50"
+              title="Scan and verify calls from the past 7 days against Pharmlly CRM to detect genuine leads vs friend/personal calls"
+            >
+              <RefreshCw className={`w-4 h-4 ${isVerifyingWeek ? 'animate-spin text-indigo-600' : 'text-indigo-500'}`} />
+              <span>{isVerifyingWeek ? 'Verifying 1-Week...' : 'Verify 1-Week CRM Leads'}</span>
+            </button>
+
+            <button
               onClick={exportCSV}
               className="flex items-center space-x-2 bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 font-semibold px-4 py-2.5 rounded-xl text-xs shadow-sm transition-all cursor-pointer"
             >
@@ -1550,6 +1589,36 @@ function SalestrailCallsInner() {
                 }`}
             >
               All Calls ({callStats.totalCount})
+            </button>
+
+            <button
+              onClick={() => {
+                setAnomalyFilter('verified_leads');
+                setCurrentPage(1);
+              }}
+              className={`flex items-center space-x-1.5 px-3 py-1.5 rounded-xl border transition-all cursor-pointer ${anomalyFilter === 'verified_leads'
+                ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
+                : 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100'
+                }`}
+              title="Show calls confirmed as genuine Pharmlly CRM leads"
+            >
+              <CheckCircle2 className="w-3.5 h-3.5" />
+              <span>Verified CRM Leads ({callStats.verifiedLeadsCount ?? 0})</span>
+            </button>
+
+            <button
+              onClick={() => {
+                setAnomalyFilter('non_crm');
+                setCurrentPage(1);
+              }}
+              className={`flex items-center space-x-1.5 px-3 py-1.5 rounded-xl border transition-all cursor-pointer ${anomalyFilter === 'non_crm'
+                ? 'bg-amber-600 text-white border-amber-600 shadow-xs'
+                : 'bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100'
+                }`}
+              title="Show calls to unregistered numbers not found in Pharmlly CRM (suspected personal or friend calls)"
+            >
+              <AlertTriangle className="w-3.5 h-3.5" />
+              <span>Non-CRM (Suspected Friends) ({callStats.nonCrmCount ?? 0})</span>
             </button>
 
             <button
@@ -1671,6 +1740,46 @@ function SalestrailCallsInner() {
                           <RefreshCw className="w-4 h-4 animate-spin text-rose-500" />
                           <span>Syncing live call records from mobile...</span>
                         </div>
+                      ) : anomalyFilter === 'verified_leads' ? (
+                        <div className="flex flex-col items-center justify-center py-6 space-y-3">
+                          <div className="w-12 h-12 rounded-full bg-emerald-50 border border-emerald-200 flex items-center justify-center text-emerald-600">
+                            <CheckCircle2 className="w-6 h-6" />
+                          </div>
+                          <div className="text-center">
+                            <h3 className="text-sm font-bold text-slate-800">No Verified CRM Leads Found</h3>
+                            <p className="text-xs text-slate-500 max-w-md mt-1">
+                              Calls must be scanned against your Pharmlly CRM to verify dialed numbers against real leads.
+                            </p>
+                          </div>
+                          <button
+                            onClick={handleVerifyPastWeekCalls}
+                            disabled={isVerifyingWeek}
+                            className="mt-2 flex items-center space-x-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold px-4 py-2 rounded-xl shadow-xs cursor-pointer transition-all disabled:opacity-50"
+                          >
+                            <RefreshCw className={`w-3.5 h-3.5 ${isVerifyingWeek ? 'animate-spin' : ''}`} />
+                            <span>{isVerifyingWeek ? 'Verifying...' : '⚡ Verify Past 7 Days with Pharmlly CRM'}</span>
+                          </button>
+                        </div>
+                      ) : anomalyFilter === 'non_crm' ? (
+                        <div className="flex flex-col items-center justify-center py-6 space-y-3">
+                          <div className="w-12 h-12 rounded-full bg-amber-50 border border-amber-200 flex items-center justify-center text-amber-600">
+                            <AlertTriangle className="w-6 h-6" />
+                          </div>
+                          <div className="text-center">
+                            <h3 className="text-sm font-bold text-slate-800">No Non-CRM Contacts Found</h3>
+                            <p className="text-xs text-slate-500 max-w-md mt-1">
+                              All verified calls match legitimate leads in your Pharmlly CRM, or verification has not been run yet.
+                            </p>
+                          </div>
+                          <button
+                            onClick={handleVerifyPastWeekCalls}
+                            disabled={isVerifyingWeek}
+                            className="mt-2 flex items-center space-x-2 bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold px-4 py-2 rounded-xl shadow-xs cursor-pointer transition-all disabled:opacity-50"
+                          >
+                            <RefreshCw className={`w-3.5 h-3.5 ${isVerifyingWeek ? 'animate-spin' : ''}`} />
+                            <span>{isVerifyingWeek ? 'Verifying...' : '⚡ Verify Past 7 Days with Pharmlly CRM'}</span>
+                          </button>
+                        </div>
                       ) : (
                         <span>No {isRecordingsOnly ? 'recordings' : 'calls'} found matching filter. Make a call on your Android phone to log calls live!</span>
                       )}
@@ -1783,9 +1892,33 @@ function SalestrailCallsInner() {
                         <td className="p-4 text-center font-mono font-medium text-slate-900 whitespace-nowrap">
                           {cleanPhone}
                         </td>
-                        {/* Name */}
-                        <td className="p-4 text-center font-medium text-slate-800 whitespace-nowrap">
-                          {contactName}
+                        {/* Name & Pharmlly Lead Verification */}
+                        <td className="p-4 text-center font-medium whitespace-nowrap">
+                          <div className="flex flex-col items-center justify-center space-y-0.5">
+                            <div className="flex items-center space-x-1.5">
+                              <span className="font-semibold text-slate-800">{call.crmLeadName || contactName}</span>
+                              {call.isCrmLead === true ? (
+                                <span
+                                  className="inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-extrabold bg-emerald-100 text-emerald-800 border border-emerald-300 shadow-2xs"
+                                  title={`Verified Pharmlly Lead${call.crmLeadStage ? ` • Stage: ${call.crmLeadStage}` : ''}${call.crmLeadSource ? ` • Source: ${call.crmLeadSource}` : ''}`}
+                                >
+                                  ✓ CRM Lead
+                                </span>
+                              ) : call.isCrmLead === false ? (
+                                <span
+                                  className="inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-extrabold bg-amber-100 text-amber-800 border border-amber-300 shadow-2xs"
+                                  title="Unregistered contact not found in Pharmlly CRM • Suspected non-lead or personal number"
+                                >
+                                  ⚠️ Non-CRM
+                                </span>
+                              ) : null}
+                            </div>
+                            {call.crmLeadStage && (
+                              <span className="text-[10px] text-slate-400 font-mono">
+                                {call.crmLeadStage}
+                              </span>
+                            )}
+                          </div>
                         </td>
                         {/* Type */}
                         <td className="p-4 text-center whitespace-nowrap">

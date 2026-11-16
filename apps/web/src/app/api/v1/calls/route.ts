@@ -199,7 +199,12 @@ export async function GET(req: Request) {
     }
 
     // Tab / Anomaly Filter
-    if (anomaly === 'whatsapp') {
+    const crmStatus = (searchParams.get('crmStatus') || '').toUpperCase().trim();
+    if (crmStatus === 'VERIFIED' || anomaly === 'verified_leads') {
+      andConditions.push({ isCrmLead: true });
+    } else if (crmStatus === 'UNVERIFIED' || crmStatus === 'NON_CRM' || anomaly === 'non_crm') {
+      andConditions.push({ isCrmLead: false });
+    } else if (anomaly === 'whatsapp') {
       andConditions.push({
         $or: [
           { channel: 'WHATSAPP' },
@@ -388,6 +393,30 @@ export async function GET(req: Request) {
                       ],
                     },
                   },
+                  verifiedLeadsCount: {
+                    $sum: {
+                      $cond: [{ $eq: ['$isCrmLead', true] }, 1, 0],
+                    },
+                  },
+                  nonCrmCount: {
+                    $sum: {
+                      $cond: [{ $eq: ['$isCrmLead', false] }, 1, 0],
+                    },
+                  },
+                  unverifiedCrmCount: {
+                    $sum: {
+                      $cond: [
+                        {
+                          $or: [
+                            { $eq: [{ $type: '$isCrmLead' }, 'missing'] },
+                            { $eq: [{ $type: '$isCrmLead' }, 'null'] },
+                          ],
+                        },
+                        1,
+                        0,
+                      ],
+                    },
+                  },
                 },
               },
             ],
@@ -420,6 +449,13 @@ export async function GET(req: Request) {
                   isBookmarked: 1,
                   team: 1,
                   deviceId: 1,
+                  isCrmLead: 1,
+                  crmLeadId: 1,
+                  crmLeadName: 1,
+                  crmLeadEmail: 1,
+                  crmLeadStage: 1,
+                  crmLeadSource: 1,
+                  crmVerifiedAt: 1,
                   createdAt: 1,
                   updatedAt: 1,
                 },
@@ -442,6 +478,9 @@ export async function GET(req: Request) {
       unansweredCount: 0,
       waCount: 0,
       simCount: 0,
+      verifiedLeadsCount: 0,
+      nonCrmCount: 0,
+      unverifiedCrmCount: 0,
     };
 
     const totalRecords = rawStats.totalCount || 0;
@@ -483,6 +522,9 @@ export async function GET(req: Request) {
       unansweredCount: rawStats.unansweredCount,
       simCount: rawStats.simCount,
       waCount: rawStats.waCount,
+      verifiedLeadsCount: rawStats.verifiedLeadsCount || 0,
+      nonCrmCount: rawStats.nonCrmCount || 0,
+      unverifiedCrmCount: rawStats.unverifiedCrmCount || 0,
       mismatchCount: 0,
     };
 

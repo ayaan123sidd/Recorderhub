@@ -38,6 +38,13 @@ const CallSchema = new Schema(
     disposition: { type: String, default: 'Imported Phone Call' },
     leadId: { type: String },
     leadName: { type: String },
+    isCrmLead: { type: Boolean },
+    crmLeadId: { type: String },
+    crmLeadName: { type: String },
+    crmLeadEmail: { type: String },
+    crmLeadStage: { type: String },
+    crmLeadSource: { type: String },
+    crmVerifiedAt: { type: Date },
   },
   { timestamps: true, strict: false },
 );
@@ -102,6 +109,7 @@ CallSchema.index({ recordingStatus: 1 });
 CallSchema.index({ s3Key: 1 }, { sparse: true });
 CallSchema.index({ audioUrl: 1 }, { sparse: true });
 CallSchema.index({ status: 1, durationSeconds: 1 });
+CallSchema.index({ isCrmLead: 1, startTime: -1 });
 
 UserSchema.index({ email: 1 });
 UserSchema.index({ role: 1 });
@@ -200,6 +208,26 @@ const SystemSettingSchema = new Schema(
 );
 
 export const SystemSettingModel = mongoose.models.SystemSetting || mongoose.model('SystemSetting', SystemSettingSchema);
+
+const PharmllyLeadCacheSchema = new Schema(
+  {
+    phoneNumber: { type: String, required: true, unique: true },
+    isCrmLead: { type: Boolean, required: true },
+    leadId: { type: String },
+    leadName: { type: String },
+    leadEmail: { type: String },
+    leadStage: { type: String },
+    leadSource: { type: String },
+    rawLeadData: { type: Schema.Types.Mixed },
+    checkedAt: { type: Date, default: Date.now },
+  },
+  { timestamps: true, collection: 'pharmlly_lead_cache' }
+);
+
+PharmllyLeadCacheSchema.index({ checkedAt: 1 });
+
+export const PharmllyLeadCacheModel = mongoose.models.PharmllyLeadCache || mongoose.model('PharmllyLeadCache', PharmllyLeadCacheSchema);
+
 
 
 

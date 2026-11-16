@@ -5,6 +5,7 @@ import { updateCallsCacheWithNewBatch, formatPhoneNumber, patchCallInCache } fro
 import { getS3Client } from '@/lib/aws';
 import { PutObjectCommand } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
+import { verifyPhoneNumberWithCache } from '@/lib/pharmlly-service';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -376,6 +377,38 @@ export async function POST(req: Request) {
     // 3. Update in-memory calls cache incrementally (0ms MongoDB overhead)
     if (newlyCreatedDocs.length > 0) {
       await updateCallsCacheWithNewBatch(newlyCreatedDocs);
+
+      // 4. Asynchronously verify newly ingested calls against Pharmlly CRM (runs in background without blocking response)
+      (async () => {
+        try {
+          const uniquePhones = Array.from(new Set(newlyCreatedDocs.map((c: any) => c.phoneNumber).filter(Boolean)));
+          for (const phone of uniquePhones) {
+            const leadInfo = await verifyPhoneNumberWithCache(phone);
+            if (leadInfo) {
+              const updateData: any = {
+                isCrmLead: leadInfo.isCrmLead,
+                crmVerifiedAt: new Date(),
+              };
+              if (leadInfo.isCrmLead) {
+                if (leadInfo.leadId) updateData.crmLeadId = leadInfo.leadId;
+                if (leadInfo.leadName) {
+                  updateData.crmLeadName = leadInfo.leadName;
+                  updateData.leadName = leadInfo.leadName;
+                }
+                if (leadInfo.leadEmail) updateData.crmLeadEmail = leadInfo.leadEmail;
+                if (leadInfo.leadStage) updateData.crmLeadStage = leadInfo.leadStage;
+                if (leadInfo.leadSource) updateData.crmLeadSource = leadInfo.leadSource;
+              }
+              await (CallModel as any).updateMany(
+                { phoneNumber: phone, isCrmLead: { $exists: false } },
+                { $set: updateData }
+              ).catch(() => {});
+            }
+          }
+        } catch (crmErr) {
+          console.warn('Background Pharmlly verification error in batch-sync:', crmErr);
+        }
+      })();
     }
 
     console.log(`Batch sync completed: ${syncedIds.length} synced, ${duplicates.length} dups, ${uploadUrls.length} S3 presigned URLs generated.`);

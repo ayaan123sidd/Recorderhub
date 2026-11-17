@@ -191,3 +191,94 @@ export async function PUT(req: Request) {
   }
 }
 
+export async function PATCH(req: Request) {
+  try {
+    await connectToDatabase();
+    const body = await req.json();
+    const { ids, action, role, isGuest, isActive } = body;
+
+    if (!Array.isArray(ids) || ids.length === 0) {
+      return NextResponse.json({ message: 'No profile IDs provided for bulk operation' }, { status: 400 });
+    }
+
+    // Protect superadmin account from bulk mutation
+    const validIds = ids.filter((id: string) => id && id.toLowerCase() !== 'superadmin@academically.com');
+    if (validIds.length === 0) {
+      return NextResponse.json({ message: 'No modifiable profiles selected' }, { status: 400 });
+    }
+
+    const objectIds = validIds
+      .filter((id: string) => mongoose.Types.ObjectId.isValid(id))
+      .map((id: string) => new mongoose.Types.ObjectId(id));
+    const emails = validIds
+      .filter((id: string) => typeof id === 'string' && id.includes('@'))
+      .map((em: string) => em.toLowerCase().trim());
+
+    const orClauses: any[] = [];
+    if (objectIds.length > 0) orClauses.push({ _id: { $in: objectIds } });
+    if (emails.length > 0) orClauses.push({ email: { $in: emails } });
+
+    if (orClauses.length === 0) {
+      return NextResponse.json({ message: 'No valid identifier found for selected profiles' }, { status: 400 });
+    }
+
+    const queryFilter = {
+      $or: orClauses,
+      email: { $ne: 'superadmin@academically.com' },
+    };
+
+    let updateData: any = {};
+
+    if (action === 'MARK_GUEST') {
+      updateData = {
+        role: 'GUEST',
+        isGuest: true,
+        isActive: false,
+        resignedAt: new Date(),
+      };
+    } else if (action === 'RESTORE_ACTIVE') {
+      updateData = {
+        role: 'SALES',
+        isGuest: false,
+        isActive: true,
+        resignedAt: null,
+      };
+    } else if (action === 'SET_ACTIVE') {
+      updateData = {
+        isActive: true,
+      };
+    } else if (action === 'SET_INACTIVE') {
+      updateData = {
+        isActive: false,
+      };
+    } else {
+      if (isGuest !== undefined) {
+        updateData.isGuest = Boolean(isGuest);
+        if (updateData.isGuest) {
+          updateData.role = 'GUEST';
+          updateData.isActive = false;
+          updateData.resignedAt = new Date();
+        } else {
+          updateData.resignedAt = null;
+        }
+      }
+      if (role !== undefined) updateData.role = role;
+      if (isActive !== undefined) updateData.isActive = isActive;
+    }
+
+    const result = await (UserModel as any).updateMany(queryFilter, { $set: updateData }).exec();
+    await cacheDel(COUNSELORS_CACHE_KEY).catch(() => {});
+
+    return NextResponse.json({
+      success: true,
+      modifiedCount: result.modifiedCount || 0,
+      matchedCount: result.matchedCount || 0,
+      message: `Successfully updated ${result.modifiedCount || 0} user profile(s).`,
+    });
+  } catch (err: any) {
+    console.error('Error in bulk counselor update:', err);
+    return NextResponse.json({ message: err.message || 'Error updating profiles' }, { status: 500 });
+  }
+}
+
+

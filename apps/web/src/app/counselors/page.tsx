@@ -644,6 +644,164 @@ function CounselorsAndTeamsInner() {
     }
   };
 
+  // Manual Selection State for Profiles (Bulk Operations & Guest Management)
+  const [selectedCounselorIds, setSelectedCounselorIds] = useState<Set<string>>(new Set());
+  const [isBulkUpdating, setIsBulkUpdating] = useState(false);
+
+  const handleToggleSelectOne = (id: string) => {
+    setSelectedCounselorIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) {
+        next.delete(id);
+      } else {
+        next.add(id);
+      }
+      return next;
+    });
+  };
+
+  const handleToggleSelectAll = () => {
+    const visibleIds = filteredCounselors.map((c) => getCounselorId(c)).filter(Boolean);
+    const allSelected = visibleIds.length > 0 && visibleIds.every((id) => selectedCounselorIds.has(id));
+
+    if (allSelected) {
+      setSelectedCounselorIds((prev) => {
+        const next = new Set(prev);
+        visibleIds.forEach((id) => next.delete(id));
+        return next;
+      });
+    } else {
+      setSelectedCounselorIds((prev) => {
+        const next = new Set(prev);
+        visibleIds.forEach((id) => next.add(id));
+        return next;
+      });
+    }
+  };
+
+  const handleBulkMarkGuest = async () => {
+    const ids = Array.from(selectedCounselorIds);
+    if (ids.length === 0) return;
+
+    if (
+      !confirm(
+        `Mark ${ids.length} selected profile(s) as Guest (Resigned)?\n\n` +
+        `✅ All call logs and S3 recordings will NOT be deleted\n` +
+        `✅ Historical data remains safely preserved in dashboard\n` +
+        `⛔ User credentials CANNOT be used to log in\n` +
+        `⛔ Data will be EXCLUDED from future daily email reports`
+      )
+    ) return;
+
+    setIsBulkUpdating(true);
+    try {
+      const res = await fetch('/api/v1/auth/counselors', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ids, action: 'MARK_GUEST' }),
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        setCounselors((prev) =>
+          prev.map((c) => {
+            const cid = getCounselorId(c);
+            if (selectedCounselorIds.has(cid) || selectedCounselorIds.has(c.email)) {
+              return { ...c, role: 'GUEST', isGuest: true, isActive: false, resignedAt: new Date() };
+            }
+            return c;
+          })
+        );
+        setToastMessage(`✓ Successfully marked ${ids.length} profile(s) as Guest (Resigned - Historical data preserved)!`);
+        setSelectedCounselorIds(new Set());
+      } else {
+        alert(data.message || 'Failed to update profiles');
+      }
+    } catch (err: any) {
+      console.error('Error in bulk mark guest:', err);
+      alert('Error updating profiles: ' + err.message);
+    } finally {
+      setIsBulkUpdating(false);
+    }
+  };
+
+  const handleBulkRestoreActive = async () => {
+    const ids = Array.from(selectedCounselorIds);
+    if (ids.length === 0) return;
+
+    if (
+      !confirm(
+        `Restore ${ids.length} selected profile(s) as Active Counselors?\n\n` +
+        `- Re-enables account login access\n` +
+        `- Includes calls in future daily email reports\n` +
+        `- Sets profile role to SALES and status to Active`
+      )
+    ) return;
+
+    setIsBulkUpdating(true);
+    try {
+      const res = await fetch('/api/v1/auth/counselors', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ids, action: 'RESTORE_ACTIVE' }),
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        setCounselors((prev) =>
+          prev.map((c) => {
+            const cid = getCounselorId(c);
+            if (selectedCounselorIds.has(cid) || selectedCounselorIds.has(c.email)) {
+              return { ...c, role: 'SALES', isGuest: false, isActive: true, resignedAt: null };
+            }
+            return c;
+          })
+        );
+        setToastMessage(`✓ Restored ${ids.length} profile(s) as Active Counselors!`);
+        setSelectedCounselorIds(new Set());
+      } else {
+        alert(data.message || 'Failed to restore profiles');
+      }
+    } catch (err: any) {
+      console.error('Error in bulk restore:', err);
+      alert('Error restoring profiles: ' + err.message);
+    } finally {
+      setIsBulkUpdating(false);
+    }
+  };
+
+  const handleBulkSetInactive = async () => {
+    const ids = Array.from(selectedCounselorIds);
+    if (ids.length === 0) return;
+
+    if (!confirm(`Set ${ids.length} selected profile(s) to Inactive?`)) return;
+
+    setIsBulkUpdating(true);
+    try {
+      const res = await fetch('/api/v1/auth/counselors', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ids, action: 'SET_INACTIVE' }),
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        setCounselors((prev) =>
+          prev.map((c) => {
+            const cid = getCounselorId(c);
+            if (selectedCounselorIds.has(cid) || selectedCounselorIds.has(c.email)) {
+              return { ...c, isActive: false };
+            }
+            return c;
+          })
+        );
+        setToastMessage(`✓ Set ${ids.length} profile(s) to Inactive.`);
+        setSelectedCounselorIds(new Set());
+      }
+    } catch (err: any) {
+      console.error('Error setting inactive:', err);
+    } finally {
+      setIsBulkUpdating(false);
+    }
+  };
+
   const openChangePasswordModal = (counselor: any) => {
     setPasswordCounselor(counselor);
     setNewPassword('');
@@ -807,6 +965,17 @@ function CounselorsAndTeamsInner() {
 
     return matchesSearch && matchesRole && matchesStatus;
   });
+
+  const userCounts = React.useMemo(() => {
+    const nonAdminUsers = counselors.filter((c) => {
+      return (c.role || '').toUpperCase() !== 'SUPER_ADMIN' && (c.email || '').toLowerCase() !== 'superadmin@academically.com';
+    });
+    const total = nonAdminUsers.length;
+    const guest = nonAdminUsers.filter((c) => Boolean(c.isGuest || (c.role || '').toUpperCase() === 'GUEST')).length;
+    const active = nonAdminUsers.filter((c) => !Boolean(c.isGuest || (c.role || '').toUpperCase() === 'GUEST') && c.isActive !== false).length;
+    const inactive = nonAdminUsers.filter((c) => !Boolean(c.isGuest || (c.role || '').toUpperCase() === 'GUEST') && c.isActive === false).length;
+    return { total, guest, active, inactive };
+  }, [counselors]);
 
   if (isCounselor) {
     return (
@@ -1054,6 +1223,117 @@ function CounselorsAndTeamsInner() {
               </div>
             </div>
 
+            {/* Quick Status Filter Tabs */}
+            <div className="flex flex-wrap items-center gap-2 pt-1 pb-1">
+              <button
+                onClick={() => {
+                  setUserStatusFilter('All');
+                  setUserRoleFilter('All');
+                }}
+                className={`px-3 py-1.5 rounded-xl text-xs font-semibold border transition-all cursor-pointer ${
+                  userStatusFilter === 'All' && userRoleFilter === 'All'
+                    ? 'bg-slate-900 text-white border-slate-900 shadow-xs'
+                    : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                }`}
+              >
+                All Profiles ({userCounts.total})
+              </button>
+              <button
+                onClick={() => {
+                  setUserStatusFilter('Active');
+                  if (userRoleFilter === 'GUEST') setUserRoleFilter('All');
+                }}
+                className={`flex items-center space-x-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border transition-all cursor-pointer ${
+                  userStatusFilter === 'Active'
+                    ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
+                    : 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100'
+                }`}
+              >
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                <span>Active Counselors ({userCounts.active})</span>
+              </button>
+              <button
+                onClick={() => {
+                  setUserStatusFilter('Guest');
+                  setUserRoleFilter('GUEST');
+                }}
+                className={`flex items-center space-x-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border transition-all cursor-pointer ${
+                  userStatusFilter === 'Guest' || userRoleFilter === 'GUEST'
+                    ? 'bg-purple-600 text-white border-purple-600 shadow-xs'
+                    : 'bg-purple-50 text-purple-800 border-purple-200 hover:bg-purple-100'
+                }`}
+                title="Profiles of resigned counselors - call logs preserved, excluded from daily email reports, login disabled"
+              >
+                <UserMinus className="w-3.5 h-3.5" />
+                <span>Guest / Resigned Profiles ({userCounts.guest})</span>
+              </button>
+              <button
+                onClick={() => {
+                  setUserStatusFilter('Inactive');
+                  if (userRoleFilter === 'GUEST') setUserRoleFilter('All');
+                }}
+                className={`flex items-center space-x-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border transition-all cursor-pointer ${
+                  userStatusFilter === 'Inactive'
+                    ? 'bg-slate-700 text-white border-slate-700 shadow-xs'
+                    : 'bg-slate-100 text-slate-700 border-slate-200 hover:bg-slate-200'
+                }`}
+              >
+                <XCircle className="w-3.5 h-3.5" />
+                <span>Inactive ({userCounts.inactive})</span>
+              </button>
+            </div>
+
+            {/* Bulk Selection Floating Action Bar */}
+            {selectedCounselorIds.size > 0 && (
+              <div className="bg-gradient-to-r from-purple-900 to-indigo-900 text-white p-3.5 px-6 rounded-2xl shadow-lg flex flex-wrap items-center justify-between gap-4 animate-in fade-in slide-in-from-top-2 duration-200 border border-purple-700/50">
+                <div className="flex items-center space-x-3">
+                  <span className="flex items-center justify-center bg-purple-500/40 text-purple-100 font-extrabold px-3 py-1 rounded-full text-xs border border-purple-400/40 shadow-xs">
+                    {selectedCounselorIds.size} profile{selectedCounselorIds.size > 1 ? 's' : ''} selected
+                  </span>
+                  <span className="text-xs text-purple-200 font-medium">Bulk profile actions:</span>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <button
+                    onClick={handleBulkMarkGuest}
+                    disabled={isBulkUpdating}
+                    className="flex items-center space-x-1.5 bg-purple-600 hover:bg-purple-500 text-white font-bold px-3.5 py-2 rounded-xl transition-all shadow-md shadow-purple-600/30 cursor-pointer disabled:opacity-50"
+                    title="Mark selected profiles as Guest (resigned) - preserves historical logs, disables login & excludes from daily reports"
+                  >
+                    <UserMinus className="w-4 h-4" />
+                    <span>{isBulkUpdating ? 'Updating...' : 'Mark as Guest (Resigned)'}</span>
+                  </button>
+
+                  <button
+                    onClick={handleBulkRestoreActive}
+                    disabled={isBulkUpdating}
+                    className="flex items-center space-x-1.5 bg-emerald-600 hover:bg-emerald-500 text-white font-bold px-3.5 py-2 rounded-xl transition-all shadow-md shadow-emerald-600/30 cursor-pointer disabled:opacity-50"
+                    title="Restore selected profiles as Active Counselors (re-enables login and daily reports)"
+                  >
+                    <UserCheck className="w-4 h-4" />
+                    <span>Restore Active</span>
+                  </button>
+
+                  <button
+                    onClick={handleBulkSetInactive}
+                    disabled={isBulkUpdating}
+                    className="flex items-center space-x-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold px-3 py-2 rounded-xl transition-all cursor-pointer disabled:opacity-50 border border-slate-700"
+                    title="Set selected profiles to Inactive"
+                  >
+                    <XCircle className="w-4 h-4" />
+                    <span>Set Inactive</span>
+                  </button>
+
+                  <button
+                    onClick={() => setSelectedCounselorIds(new Set())}
+                    className="text-xs text-purple-300 hover:text-white px-2.5 py-1.5 underline transition-colors cursor-pointer"
+                  >
+                    Clear selection
+                  </button>
+                </div>
+              </div>
+            )}
+
             {/* Filter and Search Bar */}
             <div className="flex flex-wrap items-center justify-between gap-4 pt-1">
               <div className="flex items-center space-x-4 text-xs font-semibold text-slate-700">
@@ -1117,7 +1397,16 @@ function CounselorsAndTeamsInner() {
                 <table className="w-full text-left">
                   <thead className="bg-white border-b border-slate-100">
                     <tr>
-                      <th className="py-4 pl-8 font-semibold text-slate-500 uppercase text-xs tracking-wider w-[20%]">
+                      <th className="py-4 pl-6 pr-2 w-10 text-center">
+                        <input
+                          type="checkbox"
+                          checked={filteredCounselors.length > 0 && filteredCounselors.every((c) => selectedCounselorIds.has(getCounselorId(c)))}
+                          onChange={handleToggleSelectAll}
+                          className="w-4 h-4 rounded border-slate-300 text-purple-600 focus:ring-purple-500 cursor-pointer"
+                          title="Select or deselect all visible profiles"
+                        />
+                      </th>
+                      <th className="py-4 pl-4 font-semibold text-slate-500 uppercase text-xs tracking-wider w-[20%]">
                         NAME
                       </th>
                       <th className="py-4 px-4 font-semibold text-slate-500 uppercase text-xs tracking-wider w-[22%]">
@@ -1143,12 +1432,14 @@ function CounselorsAndTeamsInner() {
                   <tbody className="divide-y divide-slate-100 font-medium">
                     {filteredCounselors.length === 0 ? (
                       <tr>
-                        <td colSpan={7} className="p-12 text-center text-slate-500 font-medium">
+                        <td colSpan={8} className="p-12 text-center text-slate-500 font-medium">
                           {loading ? 'Loading user directory...' : 'No users match the selected criteria.'}
                         </td>
                       </tr>
                     ) : (
                       filteredCounselors.map((c) => {
+                        const targetId = getCounselorId(c);
+                        const isSelected = selectedCounselorIds.has(targetId);
                         const fullName = `${c.firstName || ''} ${c.lastName || ''}`.trim() || c.name || c.email?.split('@')[0] || 'User';
                         const roleUpper = (c.role || '').toUpperCase();
                         const isGuestUser = Boolean(c.isGuest || roleUpper === 'GUEST');
@@ -1158,9 +1449,26 @@ function CounselorsAndTeamsInner() {
                         const isRoleLead = roleUpper === 'TEAM_LEAD';
 
                         return (
-                          <tr key={c._id || c.email || c.id} className="hover:bg-slate-50/50 transition-colors">
+                          <tr
+                            key={c._id || c.email || c.id}
+                            className={`transition-colors ${
+                              isSelected
+                                ? 'bg-purple-50/70 border-l-4 border-purple-500'
+                                : 'hover:bg-slate-50/50'
+                            }`}
+                          >
+                            {/* SELECTION CHECKBOX */}
+                            <td className="py-5 pl-6 pr-2 w-10 text-center" onClick={(e) => e.stopPropagation()}>
+                              <input
+                                type="checkbox"
+                                checked={isSelected}
+                                onChange={() => handleToggleSelectOne(targetId)}
+                                className="w-4 h-4 rounded border-slate-300 text-purple-600 focus:ring-purple-500 cursor-pointer"
+                              />
+                            </td>
+
                             {/* NAME */}
-                            <td className="py-5 pl-8 font-bold text-slate-900 text-sm whitespace-nowrap">
+                            <td className="py-5 pl-4 font-bold text-slate-900 text-sm whitespace-nowrap">
                               <div className="flex items-center space-x-2">
                                 <span>{fullName}</span>
                                 {isGuestUser && (

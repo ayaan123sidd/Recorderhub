@@ -560,6 +560,11 @@ function SalestrailCallsInner() {
   const [counselorsList, setCounselorsList] = useState<any[]>([]);
   const [assigningDeviceId, setAssigningDeviceId] = useState<string | null>(null);
 
+  // Manual Profile Selection for Counselor Filter
+  const [selectedCounselorProfiles, setSelectedCounselorProfiles] = useState<string[]>([]);
+  const [isCounselorDropdownOpen, setIsCounselorDropdownOpen] = useState(false);
+  const [counselorFilterSearch, setCounselorFilterSearch] = useState('');
+
   // Server-side pagination & aggregated statistics state
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
@@ -603,6 +608,7 @@ function SalestrailCallsInner() {
     customEndDate,
     repCategory,
     subFilter,
+    selectedCounselorProfiles,
     searchQuery,
     anomalyFilter,
     isRecordingsOnly,
@@ -619,6 +625,7 @@ function SalestrailCallsInner() {
     customEndDate,
     repCategory,
     subFilter,
+    selectedCounselorProfiles,
     searchQuery,
     anomalyFilter,
     isRecordingsOnly,
@@ -673,18 +680,36 @@ function SalestrailCallsInner() {
         params.set('search', currentFilters.searchQuery.trim());
       }
 
-      if (currentFilters.repCategory === 'Individual' && currentFilters.subFilter !== 'All Counselors') {
-        params.set('agentName', currentFilters.subFilter);
+      if (currentFilters.repCategory === 'Individual') {
         const norm = (s: string) => (s || '').replace(/\s+/g, ' ').trim().toLowerCase();
-        const target = norm(currentFilters.subFilter);
-        const matched = (counselorsList || []).find((c) => {
-          const full = norm(`${c.firstName || ''} ${c.lastName || ''}`);
-          const first = norm(c.firstName || '');
-          const em = norm(c.email || '');
-          return full === target || em === target || (first === target && !c.lastName);
-        });
-        if (matched?.email) {
-          params.set('counselorEmail', matched.email);
+        if (currentFilters.selectedCounselorProfiles && currentFilters.selectedCounselorProfiles.length > 0) {
+          params.set('counselors', currentFilters.selectedCounselorProfiles.join(','));
+          const emails: string[] = [];
+          currentFilters.selectedCounselorProfiles.forEach((prof) => {
+            const target = norm(prof);
+            const matched = (counselorsList || []).find((c) => {
+              const full = norm(`${c.firstName || ''} ${c.lastName || ''}`);
+              const first = norm(c.firstName || '');
+              const em = norm(c.email || '');
+              return full === target || em === target || (first === target && !c.lastName);
+            });
+            if (matched?.email) emails.push(matched.email);
+          });
+          if (emails.length > 0) {
+            params.set('counselorEmails', emails.join(','));
+          }
+        } else if (currentFilters.subFilter !== 'All Counselors') {
+          params.set('agentName', currentFilters.subFilter);
+          const target = norm(currentFilters.subFilter);
+          const matched = (counselorsList || []).find((c) => {
+            const full = norm(`${c.firstName || ''} ${c.lastName || ''}`);
+            const first = norm(c.firstName || '');
+            const em = norm(c.email || '');
+            return full === target || em === target || (first === target && !c.lastName);
+          });
+          if (matched?.email) {
+            params.set('counselorEmail', matched.email);
+          }
         }
       } else if (currentFilters.repCategory === 'Teams' && currentFilters.subFilter !== 'All Teams') {
         params.set('team', currentFilters.subFilter);
@@ -1282,18 +1307,36 @@ function SalestrailCallsInner() {
         params.set('search', searchQuery.trim());
       }
 
-      if (repCategory === 'Individual' && subFilter !== 'All Counselors') {
-        params.set('agentName', subFilter);
+      if (repCategory === 'Individual') {
         const norm = (s: string) => (s || '').replace(/\s+/g, ' ').trim().toLowerCase();
-        const target = norm(subFilter);
-        const matched = (counselorsList || []).find((c) => {
-          const full = norm(`${c.firstName || ''} ${c.lastName || ''}`);
-          const first = norm(c.firstName || '');
-          const em = norm(c.email || '');
-          return full === target || em === target || (first === target && !c.lastName);
-        });
-        if (matched?.email) {
-          params.set('counselorEmail', matched.email);
+        if (selectedCounselorProfiles && selectedCounselorProfiles.length > 0) {
+          params.set('counselors', selectedCounselorProfiles.join(','));
+          const emails: string[] = [];
+          selectedCounselorProfiles.forEach((prof) => {
+            const target = norm(prof);
+            const matched = (counselorsList || []).find((c) => {
+              const full = norm(`${c.firstName || ''} ${c.lastName || ''}`);
+              const first = norm(c.firstName || '');
+              const em = norm(c.email || '');
+              return full === target || em === target || (first === target && !c.lastName);
+            });
+            if (matched?.email) emails.push(matched.email);
+          });
+          if (emails.length > 0) {
+            params.set('counselorEmails', emails.join(','));
+          }
+        } else if (subFilter !== 'All Counselors') {
+          params.set('agentName', subFilter);
+          const target = norm(subFilter);
+          const matched = (counselorsList || []).find((c) => {
+            const full = norm(`${c.firstName || ''} ${c.lastName || ''}`);
+            const first = norm(c.firstName || '');
+            const em = norm(c.email || '');
+            return full === target || em === target || (first === target && !c.lastName);
+          });
+          if (matched?.email) {
+            params.set('counselorEmail', matched.email);
+          }
         }
       } else if (repCategory === 'Teams' && subFilter !== 'All Teams') {
         params.set('team', subFilter);
@@ -1487,37 +1530,149 @@ function SalestrailCallsInner() {
                 <ChevronDown className="w-3.5 h-3.5 text-slate-400 absolute right-3 top-3.5 pointer-events-none" />
               </div>
 
-              <div className="relative">
-                <select
-                  value={subFilter}
-                  onChange={(e) => {
-                    setSubFilter(e.target.value);
-                    setCurrentPage(1);
-                  }}
-                  className="appearance-none bg-white border border-slate-200 text-slate-800 font-medium rounded-xl px-4 py-2.5 pr-8 shadow-sm focus:outline-none min-w-[160px] cursor-pointer hover:border-slate-300 transition-colors"
-                >
-                  {repCategory === 'Individual' ? (
-                    <>
-                      <option value="All Counselors">All Counselors</option>
-                      {displayedCounselors.map((counselor) => (
-                        <option key={counselor} value={counselor}>
-                          {counselor}
-                        </option>
-                      ))}
-                    </>
-                  ) : (
-                    <>
-                      <option value="All Teams">All Teams</option>
-                      {displayedTeams.map((team) => (
-                        <option key={team} value={team}>
-                          {team}
-                        </option>
-                      ))}
-                    </>
+              {repCategory === 'Individual' ? (
+                <div className="relative">
+                  <button
+                    type="button"
+                    onClick={() => setIsCounselorDropdownOpen(!isCounselorDropdownOpen)}
+                    className="flex items-center justify-between space-x-2 bg-white border border-slate-200 text-slate-800 font-medium rounded-xl px-4 py-2.5 shadow-sm focus:outline-none min-w-[200px] cursor-pointer hover:border-slate-300 transition-colors text-xs"
+                  >
+                    <div className="flex items-center space-x-1.5 truncate max-w-[220px]">
+                      {selectedCounselorProfiles.length === 0 ? (
+                        <span className="text-slate-800">All Counselors</span>
+                      ) : selectedCounselorProfiles.length === 1 ? (
+                        <span className="text-slate-900 font-semibold truncate">{selectedCounselorProfiles[0]}</span>
+                      ) : (
+                        <span className="flex items-center space-x-1.5">
+                          <span className="bg-purple-100 text-purple-800 font-extrabold px-2 py-0.5 rounded-full text-[11px] border border-purple-200">
+                            {selectedCounselorProfiles.length} profiles
+                          </span>
+                          <span className="truncate text-slate-700">selected</span>
+                        </span>
+                      )}
+                    </div>
+                    <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                  </button>
+
+                  {isCounselorDropdownOpen && (
+                    <div className="absolute left-0 top-full mt-2 w-72 bg-white border border-slate-200 rounded-2xl shadow-xl z-50 p-3 space-y-2.5 animate-in fade-in zoom-in-95 duration-150">
+                      {/* Search box */}
+                      <div className="relative">
+                        <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2.5" />
+                        <input
+                          type="text"
+                          placeholder="Search counselor profiles..."
+                          value={counselorFilterSearch}
+                          onChange={(e) => setCounselorFilterSearch(e.target.value)}
+                          className="w-full bg-slate-50 border border-slate-200 rounded-lg pl-8 pr-3 py-1.5 text-xs text-slate-800 focus:outline-none focus:ring-1 focus:ring-purple-500"
+                        />
+                      </div>
+
+                      {/* Header Actions */}
+                      <div className="flex items-center justify-between text-[11px] font-semibold text-purple-700 px-1 border-b border-slate-100 pb-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedCounselorProfiles([]);
+                            setCurrentPage(1);
+                          }}
+                          className="hover:underline text-slate-500 cursor-pointer"
+                        >
+                          All Counselors
+                        </button>
+                        <div className="space-x-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedCounselorProfiles([...displayedCounselors]);
+                              setCurrentPage(1);
+                            }}
+                            className="hover:underline cursor-pointer"
+                          >
+                            Select All
+                          </button>
+                          <span>•</span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedCounselorProfiles([]);
+                              setCurrentPage(1);
+                            }}
+                            className="hover:underline text-rose-500 cursor-pointer"
+                          >
+                            Clear
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Counselors List with Checkboxes */}
+                      <div className="max-h-56 overflow-y-auto space-y-0.5 divide-y divide-slate-50">
+                        {displayedCounselors
+                          .filter((c) => c.toLowerCase().includes(counselorFilterSearch.toLowerCase()))
+                          .map((counselor) => {
+                            const isChecked = selectedCounselorProfiles.includes(counselor);
+                            return (
+                              <label
+                                key={counselor}
+                                className={`flex items-center space-x-2.5 p-2 rounded-lg text-xs cursor-pointer transition-colors ${
+                                  isChecked ? 'bg-purple-50 text-purple-900 font-semibold' : 'hover:bg-slate-50 text-slate-700'
+                                }`}
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={isChecked}
+                                  onChange={() => {
+                                    setCurrentPage(1);
+                                    if (isChecked) {
+                                      setSelectedCounselorProfiles(selectedCounselorProfiles.filter((p) => p !== counselor));
+                                    } else {
+                                      setSelectedCounselorProfiles([...selectedCounselorProfiles, counselor]);
+                                    }
+                                  }}
+                                  className="w-4 h-4 rounded border-slate-300 text-purple-600 focus:ring-purple-500 cursor-pointer"
+                                />
+                                <span className="truncate">{counselor}</span>
+                              </label>
+                            );
+                          })}
+                      </div>
+
+                      {/* Done button */}
+                      <div className="pt-2 border-t border-slate-100 flex items-center justify-between">
+                        <span className="text-[11px] text-slate-400">
+                          {selectedCounselorProfiles.length} of {displayedCounselors.length} selected
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setIsCounselorDropdownOpen(false)}
+                          className="bg-purple-600 hover:bg-purple-700 text-white font-bold text-xs px-3 py-1.5 rounded-lg transition-colors cursor-pointer"
+                        >
+                          Apply Filter
+                        </button>
+                      </div>
+                    </div>
                   )}
-                </select>
-                <ChevronDown className="w-3.5 h-3.5 text-slate-400 absolute right-3 top-3.5 pointer-events-none" />
-              </div>
+                </div>
+              ) : (
+                <div className="relative">
+                  <select
+                    value={subFilter}
+                    onChange={(e) => {
+                      setSubFilter(e.target.value);
+                      setCurrentPage(1);
+                    }}
+                    className="appearance-none bg-white border border-slate-200 text-slate-800 font-medium rounded-xl px-4 py-2.5 pr-8 shadow-sm focus:outline-none min-w-[160px] cursor-pointer hover:border-slate-300 transition-colors"
+                  >
+                    <option value="All Teams">All Teams</option>
+                    {displayedTeams.map((team) => (
+                      <option key={team} value={team}>
+                        {team}
+                      </option>
+                    ))}
+                  </select>
+                  <ChevronDown className="w-3.5 h-3.5 text-slate-400 absolute right-3 top-3.5 pointer-events-none" />
+                </div>
+              )}
             </div>
           </div>
 

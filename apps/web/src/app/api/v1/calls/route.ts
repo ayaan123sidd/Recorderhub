@@ -67,20 +67,31 @@ export async function GET(req: Request) {
       andConditions.push({ startTime: dateFilter });
     }
 
-    // Counselor / Agent filter
-    if (counselorEmail || (agentName && agentName !== 'All Counselors')) {
-      const cleanEmail = (counselorEmail || '').toLowerCase().trim();
-      const cleanAgent = (agentName && agentName !== 'All Counselors') ? agentName.trim() : '';
+    // Counselor / Agent filter (Supports single counselor or multiple manually selected profiles)
+    const rawCounselorParam = (searchParams.get('counselors') || searchParams.get('agentNames') || agentName || '').trim();
+    const rawEmailParam = (searchParams.get('counselorEmails') || counselorEmail || '').trim();
 
-      const escapedAgentPattern = cleanAgent
-        ? cleanAgent.split(/\s+/).map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\s+')
-        : '';
+    const selectedCounselorNames = rawCounselorParam && rawCounselorParam !== 'All Counselors'
+      ? rawCounselorParam.split(',').map((s) => s.trim()).filter(Boolean)
+      : [];
+    const selectedCounselorEmails = rawEmailParam
+      ? rawEmailParam.split(',').map((s) => s.toLowerCase().trim()).filter(Boolean)
+      : [];
 
+    if (selectedCounselorNames.length > 0 || selectedCounselorEmails.length > 0) {
       const userQueryClauses: any[] = [];
-      if (cleanEmail) {
+
+      selectedCounselorEmails.forEach((cleanEmail) => {
         const escEmail = cleanEmail.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
         userQueryClauses.push({ email: { $regex: `^${escEmail}$`, $options: 'i' } });
-      } else if (cleanAgent) {
+      });
+
+      selectedCounselorNames.forEach((cleanAgent) => {
+        const escapedAgentPattern = cleanAgent
+          .split(/\s+/)
+          .map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+          .join('\\s+');
+
         userQueryClauses.push(
           { email: { $regex: `^${cleanAgent.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, $options: 'i' } },
           {
@@ -97,14 +108,14 @@ export async function GET(req: Request) {
             $or: [{ lastName: { $exists: false } }, { lastName: '' }, { lastName: null }],
           }
         );
-      }
+      });
 
       const userDocs = userQueryClauses.length > 0
         ? await (UserModel as any).find({ $or: userQueryClauses }).select('email _id firstName lastName').lean().exec()
         : [];
 
       const matchedEmails = new Set<string>();
-      if (cleanEmail) matchedEmails.add(cleanEmail);
+      selectedCounselorEmails.forEach((em) => matchedEmails.add(em));
       userDocs.forEach((u: any) => {
         if (u.email) matchedEmails.add(u.email.toLowerCase().trim());
       });
@@ -118,9 +129,14 @@ export async function GET(req: Request) {
       if (matchedEmails.size > 0) {
         deviceQueryClauses.push({ counselorEmail: { $in: Array.from(matchedEmails) } });
       }
-      if (deviceQueryClauses.length === 0 && escapedAgentPattern) {
+
+      selectedCounselorNames.forEach((cleanAgent) => {
+        const escapedAgentPattern = cleanAgent
+          .split(/\s+/)
+          .map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+          .join('\\s+');
         deviceQueryClauses.push({ agentName: { $regex: `^\\s*${escapedAgentPattern}\\s*$`, $options: 'i' } });
-      }
+      });
 
       const deviceDocs = deviceQueryClauses.length > 0
         ? await (DeviceModel as any).find({ $or: deviceQueryClauses }).select('deviceId').lean().exec()
@@ -136,12 +152,16 @@ export async function GET(req: Request) {
         });
       }
 
-      if (escapedAgentPattern) {
+      selectedCounselorNames.forEach((cleanAgent) => {
+        const escapedAgentPattern = cleanAgent
+          .split(/\s+/)
+          .map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+          .join('\\s+');
         orClauses.push(
           { agentName: { $regex: `^\\s*${escapedAgentPattern}\\s*$`, $options: 'i' } },
           { counselorName: { $regex: `^\\s*${escapedAgentPattern}\\s*$`, $options: 'i' } }
         );
-      }
+      });
 
       if (matchedDeviceIds.length > 0) {
         orClauses.push({ deviceId: { $in: matchedDeviceIds } });

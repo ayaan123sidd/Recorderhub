@@ -111,6 +111,16 @@ CallSchema.index({ audioUrl: 1 }, { sparse: true });
 CallSchema.index({ status: 1, durationSeconds: 1 });
 CallSchema.index({ isCrmLead: 1, startTime: -1 });
 
+// Single-document app settings, e.g. { _id: 'auth', sessionsValidAfter }.
+const AppSettingSchema = new Schema(
+  {
+    _id: { type: String, required: true },
+    sessionsValidAfter: { type: Date },
+    sessionsRevokedBy: { type: String },
+  },
+  { timestamps: true, strict: false, collection: 'app_settings' },
+);
+
 UserSchema.index({ email: 1 });
 UserSchema.index({ role: 1 });
 
@@ -228,8 +238,4 @@ PharmllyLeadCacheSchema.index({ checkedAt: 1 });
 
 export const PharmllyLeadCacheModel = mongoose.models.PharmllyLeadCache || mongoose.model('PharmllyLeadCache', PharmllyLeadCacheSchema);
 
-
-
-
-
-
+export const AppSettingModel = mongoose.models.AppSetting || mongoose.model('AppSetting', AppSettingSchema);

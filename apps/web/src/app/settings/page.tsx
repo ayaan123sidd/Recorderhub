@@ -3,7 +3,7 @@
 import React, { useState, useEffect } from 'react';
 import { Navigation, useUserRole } from '@/components/Navigation';
 import Link from 'next/link';
-import { Settings, ShieldCheck, Database, Award, Save, RefreshCw, Shield, CheckCircle2, AlertCircle, Smartphone } from 'lucide-react';
+import { Settings, ShieldCheck, Database, Award, Save, RefreshCw, Shield, CheckCircle2, AlertCircle, Smartphone, LogOut } from 'lucide-react';
 import { ApkReleaseManagerModal } from '@/components/ApkReleaseManagerModal';
 
 export default function SettingsPage() {
@@ -21,6 +21,32 @@ export default function SettingsPage() {
   const [saved, setSaved] = useState(false);
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
   const [isApkModalOpen, setIsApkModalOpen] = useState(false);
+  const [loggingOutAll, setLoggingOutAll] = useState(false);
+  const [logoutAllMessage, setLogoutAllMessage] = useState<{ ok: boolean; text: string } | null>(null);
+
+  const handleLogoutAll = async () => {
+    const confirmed = window.confirm(
+      'Log out ALL users from the web dashboard?\n\nEveryone (except you) will have to log in again. The mobile app keeps syncing calls.'
+    );
+    if (!confirmed) return;
+
+    setLoggingOutAll(true);
+    setLogoutAllMessage(null);
+    try {
+      const res = await fetch('/api/v1/auth/logout-all', { method: 'POST' });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        if (data.accessToken) localStorage.setItem('access_token', data.accessToken);
+        setLogoutAllMessage({ ok: true, text: 'All users have been logged out. You are still signed in.' });
+      } else {
+        setLogoutAllMessage({ ok: false, text: data.message || 'Could not log out all users' });
+      }
+    } catch {
+      setLogoutAllMessage({ ok: false, text: 'Network error. Please try again.' });
+    } finally {
+      setLoggingOutAll(false);
+    }
+  };
 
   useEffect(() => {
     fetch('/api/v1/settings/retention')
@@ -410,6 +436,40 @@ export default function SettingsPage() {
             </div>
           </div>
         </form>
+
+        {/* Session Security: log out every user at once */}
+        <div className="glass-panel p-6">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+            <div className="flex items-center space-x-3">
+              <div className="w-10 h-10 rounded-xl bg-amber-500/10 text-amber-400 flex items-center justify-center border border-amber-500/20">
+                <LogOut className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-base font-bold text-white">Log Out All Users</h3>
+                <p className="text-xs text-slate-400">
+                  Ends every web dashboard session immediately. Use this after a password change or if an account may be compromised.
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={handleLogoutAll}
+              disabled={loggingOutAll}
+              className="inline-flex items-center space-x-2 bg-amber-600 hover:bg-amber-500 text-white font-semibold text-xs px-5 py-2.5 rounded-xl transition-all shadow-md shadow-amber-600/20 cursor-pointer shrink-0 disabled:opacity-50"
+            >
+              {loggingOutAll ? <RefreshCw className="w-4 h-4 animate-spin" /> : <LogOut className="w-4 h-4" />}
+              <span>{loggingOutAll ? 'Logging everyone out...' : 'Log Out All Users'}</span>
+            </button>
+          </div>
+
+          {logoutAllMessage && (
+            <p className={`mt-4 text-xs font-semibold flex items-center space-x-1.5 ${logoutAllMessage.ok ? 'text-emerald-400' : 'text-rose-400'}`}>
+              {logoutAllMessage.ok ? <CheckCircle2 className="w-4 h-4" /> : <AlertCircle className="w-4 h-4" />}
+              <span>{logoutAllMessage.text}</span>
+            </p>
+          )}
+        </div>
 
         {/* Android APK Over-The-Air (OTA) Auto-Update Management */}
         <div className="glass-panel p-6 space-y-4">

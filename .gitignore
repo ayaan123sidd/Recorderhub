@@ -39,3 +39,8 @@ apps/android/local.properties
 *.apk
 *.aar
 *.hprof
+
+# Android release signing (keep private)
+apps/android/keystore.properties
+*.jks
+*.keystore

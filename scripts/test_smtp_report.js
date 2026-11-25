@@ -31,15 +31,17 @@ function loadEnv() {
 
 loadEnv();
 
-async function testZohoMailer() {
+async function testSmtpMailer() {
   console.log('----------------------------------------------------');
-  console.log('🧪 Testing Zoho Mail SMTP Connection...');
+  console.log('🧪 Testing SMTP (Gmail) Connection...');
   console.log('----------------------------------------------------');
 
-  const host = process.env.ZOHO_SMTP_HOST || 'smtppro.zoho.in';
-  const port = Number(process.env.ZOHO_SMTP_PORT || 465);
-  const user = process.env.ZOHO_EMAIL;
-  const pass = process.env.ZOHO_PASSWORD;
+  // Gmail (SMTP_*) first, old Zoho settings as fallback - same rules as apps/web/src/lib/mailer.ts
+  const useGeneric = Boolean(process.env.SMTP_USER && process.env.SMTP_PASS);
+  const host = useGeneric ? (process.env.SMTP_HOST || 'smtp.gmail.com') : (process.env.ZOHO_SMTP_HOST || 'smtppro.zoho.in');
+  const port = Number(useGeneric ? (process.env.SMTP_PORT || 465) : (process.env.ZOHO_SMTP_PORT || 465));
+  const user = useGeneric ? process.env.SMTP_USER : process.env.ZOHO_EMAIL;
+  const pass = useGeneric ? process.env.SMTP_PASS.replace(/\s+/g, '') : process.env.ZOHO_PASSWORD;
   const hrEmail = process.env.HR_EMAIL || process.env.HR_REPORT_EMAIL;
 
   console.log(`Host: ${host}`);
@@ -49,7 +51,7 @@ async function testZohoMailer() {
   console.log(`Recipient HR Email: ${hrEmail ? hrEmail : '❌ NOT SET'}`);
 
   if (!user || !pass) {
-    console.error('\n❌ ERROR: ZOHO_EMAIL or ZOHO_PASSWORD missing in your .env file!');
+    console.error('\n❌ ERROR: SMTP_USER or SMTP_PASS (Gmail App Password) missing in your .env file!');
     process.exit(1);
   }
 
@@ -58,13 +60,12 @@ async function testZohoMailer() {
     port,
     secure: port === 465,
     auth: { user, pass },
-    tls: { rejectUnauthorized: false },
   });
 
   try {
-    console.log('\n⏳ Verifying credentials with Zoho SMTP server...');
+    console.log('\n⏳ Verifying credentials with SMTP server...');
     await transporter.verify();
-    console.log('✅ Zoho SMTP Authentication Successful!\n');
+    console.log('✅ SMTP Authentication Successful!\n');
 
     if (!hrEmail) {
       console.log('⚠️ HR_EMAIL not set in .env. Skipping test email send.');
@@ -75,11 +76,11 @@ async function testZohoMailer() {
     const info = await transporter.sendMail({
       from: `"RecordHub Alert" <${user}>`,
       to: hrEmail,
-      subject: '✅ RecordHub Zoho Mail Automation Test',
+      subject: '✅ RecordHub Email Automation Test',
       html: `
         <div style="font-family: Arial, sans-serif; padding: 20px; background: #f8fafc; border-radius: 8px;">
-          <h2 style="color: #312e81;">Zoho Mail Setup Verified Successfully!</h2>
-          <p>This is a test notification confirming that the automated reporting service is active and connected via Zoho Mail.</p>
+          <h2 style="color: #312e81;">Email Setup Verified Successfully!</h2>
+          <p>This is a test notification confirming that the automated reporting service is active and connected via SMTP.</p>
           <div style="background: #ffffff; padding: 15px; border-left: 4px solid #16a34a; border-radius: 4px;">
             <strong>System:</strong> RecordHub Daily Reporting System<br/>
             <strong>Timestamp:</strong> ${new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })} (IST)<br/>
@@ -92,9 +93,9 @@ async function testZohoMailer() {
     console.log(`✅ Test email delivered successfully! Message ID: ${info.messageId}`);
     console.log('----------------------------------------------------');
   } catch (err) {
-    console.error('\n❌ Zoho SMTP Error:', err.message);
+    console.error('\n❌ SMTP Error:', err.message);
     if (err.response) console.error('Server response:', err.response);
   }
 }
 
-testZohoMailer();
+testSmtpMailer();

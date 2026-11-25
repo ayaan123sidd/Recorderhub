@@ -49,54 +49,72 @@ export interface SendEmailOptions {
 }
 
 /**
- * Creates and returns a Nodemailer transporter configured for Zoho Mail
+ * SMTP settings. Gmail by default:
+ *   SMTP_USER   your Gmail address (e.g. reports@gmail.com or a Google Workspace address)
+ *   SMTP_PASS   a Gmail App Password (16 characters), not your normal Gmail password
+ *   SMTP_HOST   optional, defaults to smtp.gmail.com
+ *   SMTP_PORT   optional, defaults to 465
+ *   SMTP_SENDER_NAME  optional, defaults to "RecordHub Reports"
+ * Falls back to the old ZOHO_* variables when SMTP_USER/SMTP_PASS are not set.
  */
-export function getZohoTransporter() {
+export function getSmtpConfig() {
   ensureEnvLoaded();
-  const host = process.env.ZOHO_SMTP_HOST || 'smtppro.zoho.in';
-  const port = Number(process.env.ZOHO_SMTP_PORT || 465);
-  const user = process.env.ZOHO_EMAIL;
-  const pass = process.env.ZOHO_PASSWORD;
+  const useGeneric = Boolean(process.env.SMTP_USER && process.env.SMTP_PASS);
 
-  if (!user || !pass) {
-    throw new Error('ZOHO_EMAIL or ZOHO_PASSWORD environment variables are not configured in .env');
+  if (useGeneric) {
+    return {
+      provider: 'smtp',
+      host: process.env.SMTP_HOST || 'smtp.gmail.com',
+      port: Number(process.env.SMTP_PORT || 465),
+      user: process.env.SMTP_USER as string,
+      pass: (process.env.SMTP_PASS as string).replace(/\s+/g, ''), // App Passwords are often copied with spaces
+      senderName: process.env.SMTP_SENDER_NAME || 'RecordHub Reports',
+    };
   }
 
-  const isSecure = port === 465;
+  return {
+    provider: 'zoho',
+    host: process.env.ZOHO_SMTP_HOST || 'smtppro.zoho.in',
+    port: Number(process.env.ZOHO_SMTP_PORT || 465),
+    user: process.env.ZOHO_EMAIL || '',
+    pass: process.env.ZOHO_PASSWORD || '',
+    senderName: process.env.ZOHO_SENDER_NAME || 'RecordHub Reports',
+  };
+}
+
+export function getTransporter() {
+  const { host, port, user, pass } = getSmtpConfig();
+
+  if (!user || !pass) {
+    throw new Error('Email is not configured: set SMTP_USER and SMTP_PASS (Gmail App Password) in .env');
+  }
 
   return nodemailer.createTransport({
     host,
     port,
-    secure: isSecure, // true for port 465, false for 587
-    auth: {
-      user,
-      pass,
-    },
-    tls: {
-      rejectUnauthorized: false,
-    },
+    secure: port === 465, // true for 465, false for 587 (STARTTLS)
+    auth: { user, pass },
   });
 }
 
 /**
- * Verifies Zoho SMTP connection
+ * Verifies the SMTP connection and login
  */
-export async function verifyZohoConnection(): Promise<boolean> {
-  const transporter = getZohoTransporter();
+export async function verifySmtpConnection(): Promise<boolean> {
+  const transporter = getTransporter();
   await transporter.verify();
   return true;
 }
 
 /**
- * Sends an email using Zoho Mail transporter
+ * Sends an email using the configured SMTP account
  */
 export async function sendMail(options: SendEmailOptions) {
-  const transporter = getZohoTransporter();
-  const senderEmail = process.env.ZOHO_EMAIL;
-  const senderName = process.env.ZOHO_SENDER_NAME || 'RecordHub Reports';
+  const transporter = getTransporter();
+  const { user, senderName } = getSmtpConfig();
 
   const mailOptions = {
-    from: `"${senderName}" <${senderEmail}>`,
+    from: `"${senderName}" <${user}>`,
     to: Array.isArray(options.to) ? options.to.join(', ') : options.to,
     subject: options.subject,
     text: options.text || '',

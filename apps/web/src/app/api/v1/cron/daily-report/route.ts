@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { generateDailyReportData, buildReportExcelBuffer, buildDailyReportHtml } from '@/lib/daily-report';
-import { sendMail, verifyZohoConnection, ensureEnvLoaded } from '@/lib/mailer';
+import { sendMail, verifySmtpConnection, getSmtpConfig, ensureEnvLoaded } from '@/lib/mailer';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -59,14 +59,15 @@ async function handleDailyReport(req: Request) {
     // 2. Test mode check (verifies SMTP without sending full report)
     const isTestMode = searchParams.get('test') === 'true';
     if (isTestMode) {
-      const isConnected = await verifyZohoConnection();
+      await verifySmtpConnection();
+      const smtp = getSmtpConfig();
       return NextResponse.json({
         success: true,
-        message: 'Zoho SMTP credentials verified successfully!',
+        message: `SMTP credentials verified successfully (${smtp.provider === 'zoho' ? 'Zoho fallback' : smtp.host})!`,
         smtpConfig: {
-          host: process.env.ZOHO_SMTP_HOST || 'smtppro.zoho.in',
-          port: process.env.ZOHO_SMTP_PORT || 465,
-          user: process.env.ZOHO_EMAIL,
+          host: smtp.host,
+          port: smtp.port,
+          user: smtp.user,
         },
       });
     }
@@ -94,7 +95,7 @@ async function handleDailyReport(req: Request) {
     const excelBuffer = buildReportExcelBuffer(data, rawCalls);
     const htmlEmail = buildDailyReportHtml(data);
 
-    // 5. Send Email via Zoho Mail
+    // 5. Send Email via SMTP (Gmail)
     const recipients = hrEmail.split(',').map((e) => e.trim()).filter(Boolean);
     const subject = `📊 RecordHub Daily Operations Report — ${data.reportDateFormatted}`;
 

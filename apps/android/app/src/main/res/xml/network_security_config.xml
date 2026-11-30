@@ -5,6 +5,7 @@
 
     <!-- Permit cleartext traffic exclusively to the dedicated backend server IP and local debugging endpoints -->
     <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="true">65.2.4.209</domain>
         <domain includeSubdomains="true">13.233.193.42</domain>
         <domain includeSubdomains="true">localhost</domain>
         <domain includeSubdomains="true">10.0.2.2</domain>

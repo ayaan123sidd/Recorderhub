@@ -20,8 +20,8 @@ android {
         applicationId = "com.academically.recordhub"
         minSdk = 26
         targetSdk = 35
-        versionCode = 113
-        versionName = "1.1.3-prod"
+        versionCode = 114
+        versionName = "1.1.4-prod"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -47,7 +47,7 @@ android {
             buildConfigField("String", "DASHBOARD_URL", "\"$devBaseUrl/dashboard\"")
         }
         release {
-            val prodBaseUrl = (project.findProperty("PROD_BASE_URL") as? String) ?: "http://13.233.193.42"
+            val prodBaseUrl = (project.findProperty("PROD_BASE_URL") as? String) ?: "http://65.2.4.209"
             buildConfigField("String", "API_BASE_URL", "\"$prodBaseUrl/api/v1/\"")
             buildConfigField("String", "DASHBOARD_URL", "\"$prodBaseUrl/dashboard\"")
             if (keystorePropsFile.exists()) {

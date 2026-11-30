@@ -36,7 +36,7 @@
         android:allowBackup="false"
         android:networkSecurityConfig="@xml/network_security_config"
         android:requestLegacyExternalStorage="true"
-        android:icon="@android:drawable/ic_menu_call"
+        android:icon="@drawable/recoderhub_logo"
         android:label="RecordHub"
         android:supportsRtl="true"
         android:theme="@style/Theme.RecordHub">

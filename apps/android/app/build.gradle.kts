@@ -20,8 +20,8 @@ android {
         applicationId = "com.academically.recordhub"
         minSdk = 26
         targetSdk = 35
-        versionCode = 114
-        versionName = "1.1.4-prod"
+        versionCode = 116
+        versionName = "1.1.6-prod"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -36,6 +36,9 @@ android {
                 storePassword = keystoreProps.getProperty("storePassword")
                 keyAlias = keystoreProps.getProperty("keyAlias")
                 keyPassword = keystoreProps.getProperty("keyPassword")
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
             }
         }
     }

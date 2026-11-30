@@ -5,43 +5,23 @@ import { getS3Client } from '@/lib/aws';
 import { ListObjectsV2Command } from '@aws-sdk/client-s3';
 import { cacheGet, cacheSet } from '@/lib/cache';
 import { patchCallInCache } from '@/lib/cache-service';
+import { requireAdmin } from '@/lib/require-session';
+import { parseRecordingTimestamp } from '@/lib/recording-complete';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
 
 const RECONCILE_LOCK_KEY = 'lock:recordings:reconcile';
 const RECONCILE_LOCK_TTL = 1800; // 30 minutes throttle
-
-function parseTimestamp(str: string): Date | null {
-  if (!str) return null;
-  const match14 = str.match(/\b(20\d{12})\b/);
-  if (match14) {
-    const s = match14[1];
-    const year = parseInt(s.slice(0, 4), 10);
-    const month = parseInt(s.slice(4, 6), 10) - 1;
-    const day = parseInt(s.slice(6, 8), 10);
-    const hour = parseInt(s.slice(8, 10), 10);
-    const min = parseInt(s.slice(10, 12), 10);
-    const sec = parseInt(s.slice(12, 14), 10);
-    return new Date(Date.UTC(year, month, day, hour, min, sec));
-  }
-
-  const matchEpoch = str.match(/\b(1[67]\d{11})\b/);
-  if (matchEpoch) {
-    const ms = Number(matchEpoch[1]);
-    if (!isNaN(ms) && ms > 1000000000000) {
-      return new Date(ms);
-    }
-  }
-
-  return null;
-}
+const parseTimestamp = parseRecordingTimestamp;
 
 export async function GET(req: Request) {
   return POST(req);
 }
 
 export async function POST(req: Request) {
+  const auth = await requireAdmin(req);
+  if (!auth.ok) return auth.response;
   try {
     const { searchParams } = new URL(req.url);
     const isForced = searchParams.get('force') === 'true';
@@ -139,8 +119,9 @@ export async function POST(req: Request) {
         const callPhone = (c.phoneNumber || '').replace(/\D/g, '');
         if (!callPhone.endsWith(cleanPhone)) return false;
 
-        const callIsWa = (c.channel || '').toUpperCase() === 'WHATSAPP' || 
-                         (c.disposition || '').toLowerCase().includes('whatsapp') || 
+        const callIsWa = (c.channel || '').toUpperCase() === 'WHATSAPP' ||
+                         (c.channel || '').toUpperCase() === 'WHATSAPP_WEB' ||
+                         (c.disposition || '').toLowerCase().includes('whatsapp') ||
                          (c.idempotencyKey || '').startsWith('WA_');
         if (isWaRecording !== callIsWa) return false;
 

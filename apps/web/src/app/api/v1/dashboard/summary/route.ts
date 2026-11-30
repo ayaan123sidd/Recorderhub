@@ -5,6 +5,7 @@ import { cacheGet, cacheSet } from '@/lib/cache';
 import { DASHBOARD_SUMMARY_CACHE_KEY, DASHBOARD_SUMMARY_CACHE_TTL } from '@/lib/cache-service';
 import { INTERNATIONAL_SIM_PHONE_PATTERN, WHATSAPP_DISPOSITION_PATTERN, WHATSAPP_CALL_KEY_PATTERN } from '@recordhub/shared';
 import { buildDateMongoFilter, getISTDateKey } from '@/lib/date-range';
+import { requireSession } from '@/lib/require-session';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -21,6 +22,8 @@ export async function OPTIONS() {
 }
 
 export async function GET(req: Request) {
+  const auth = await requireSession(req);
+  if (!auth.ok) return auth.response;
   try {
     const { searchParams } = new URL(req.url);
     const dateRange = searchParams.get('dateRange') || searchParams.get('range') || 'All time';
@@ -283,6 +286,7 @@ export async function GET(req: Request) {
                         {
                           $or: [
                             { $eq: [{ $toUpper: '$channel' }, 'WHATSAPP'] },
+                            { $eq: [{ $toUpper: '$channel' }, 'WHATSAPP_WEB'] },
                             { $regexMatch: { input: { $ifNull: ['$disposition', ''] }, regex: /whatsapp/i } },
                           ],
                         },

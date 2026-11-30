@@ -32,6 +32,7 @@ data class CallEventDto(
     val deviceId: String = "ANDROID_DEVICE",
     val idempotencyKey: String,
     val phoneNumber: String,
+    val leadName: String? = null,
     val direction: String,
     val status: String,
     val startTime: String,
@@ -91,6 +92,21 @@ data class UploadCompleteRequest(
 data class ValidateSessionRequest(val email: String)
 data class ValidateSessionResponse(val valid: Boolean, val message: String? = null)
 
+data class ForgotPasswordRequest(val email: String)
+data class ResetPasswordRequest(val email: String, val otp: String, val newPassword: String)
+data class ChangePasswordRequest(val currentPassword: String, val newPassword: String)
+data class AuthMessageResponse(val success: Boolean = false, val message: String? = null)
+data class ActivityLogRequest(
+    val userEmail: String,
+    val userName: String? = null,
+    val action: String,
+    val actionCategory: String,
+    val description: String,
+    val path: String = "/mobile",
+    val device: String? = null,
+    val details: Map<String, Any>? = null
+)
+
 data class AppUpdateCheckResponse(
     val updateAvailable: Boolean = false,
     val latestVersionName: String? = null,
@@ -104,6 +120,18 @@ data class AppUpdateCheckResponse(
 interface RecordHubApi {
     @POST("auth/login")
     suspend fun login(@Body request: LoginRequest): Response<LoginResponse>
+
+    @POST("auth/forgot-password")
+    suspend fun forgotPassword(@Body request: ForgotPasswordRequest): Response<AuthMessageResponse>
+
+    @POST("auth/reset-password")
+    suspend fun resetPassword(@Body request: ResetPasswordRequest): Response<AuthMessageResponse>
+
+    @POST("auth/change-password")
+    suspend fun changePassword(
+        @Header("Authorization") token: String,
+        @Body request: ChangePasswordRequest
+    ): Response<AuthMessageResponse>
 
     @POST("auth/validate")
     suspend fun validateSession(
@@ -135,6 +163,12 @@ interface RecordHubApi {
         @Path("id") recordingId: String,
         @Body request: UploadCompleteRequest
     ): Response<Any>
+
+    @POST("activity")
+    suspend fun logActivity(
+        @Header("Authorization") token: String,
+        @Body request: ActivityLogRequest
+    ): Response<Map<String, Any>>
 
     @GET("app/check-update")
     suspend fun checkAppUpdate(

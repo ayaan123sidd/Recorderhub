@@ -71,25 +71,30 @@ export async function GET(req: Request) {
 
     let finalDownloadUrl = latestRelease.downloadUrl || '';
 
-    // If s3Key exists, dynamically generate presigned GET URL valid for 24 hours
+    // If s3Key exists: use Next.js proxy download when S3_ENDPOINT is local (e.g. MinIO on localhost:9000),
+    // otherwise generate a direct AWS S3 presigned GET URL valid for 24 hours.
     if (latestRelease.s3Key) {
-      try {
-        const { getS3Client } = await import('@/lib/aws');
-        const s3Info = getS3Client();
-        if (s3Info) {
-          const { getSignedUrl } = await import('@aws-sdk/s3-request-presigner');
-          const { GetObjectCommand } = await import('@aws-sdk/client-s3');
-          finalDownloadUrl = await getSignedUrl(
-            s3Info.client,
-            new GetObjectCommand({
-              Bucket: s3Info.bucket,
-              Key: latestRelease.s3Key,
-            }),
-            { expiresIn: 86400 }
-          );
+      if (process.env.S3_ENDPOINT) {
+        finalDownloadUrl = `/api/v1/app/download?versionCode=${latestRelease.versionCode}`;
+      } else {
+        try {
+          const { getS3Client } = await import('@/lib/aws');
+          const s3Info = getS3Client();
+          if (s3Info) {
+            const { getSignedUrl } = await import('@aws-sdk/s3-request-presigner');
+            const { GetObjectCommand } = await import('@aws-sdk/client-s3');
+            finalDownloadUrl = await getSignedUrl(
+              s3Info.client,
+              new GetObjectCommand({
+                Bucket: s3Info.bucket,
+                Key: latestRelease.s3Key,
+              }),
+              { expiresIn: 86400 }
+            );
+          }
+        } catch (s3Err) {
+          console.warn('Could not generate presigned download URL, using stored fallback:', s3Err);
         }
-      } catch (s3Err) {
-        console.warn('Could not generate presigned download URL, using stored fallback:', s3Err);
       }
     }
 

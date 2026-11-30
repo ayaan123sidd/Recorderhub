@@ -1,11 +1,19 @@
 import type { Metadata } from 'next';
+import { Inter } from 'next/font/google';
 import './globals.css';
 import { SpeedInsights } from '@vercel/speed-insights/next';
 import { ClientProviders } from '@/components/AudioPlayer/ClientProviders';
+import { PageTransition } from '@/components/PageTransition';
+
+const inter = Inter({
+  subsets: ['latin'],
+  variable: '--font-inter',
+  display: 'swap',
+});
 
 export const metadata: Metadata = {
   title: 'RecordHub | Sales Call Intelligence Platform',
-  description: 'Conversation Intelligence & Sales Call Quality Platform for Academically Global Healthcare Academy',
+  description: 'Call Tracking & Recording Intelligence Platform for Academically Global',
 };
 
 export default function RootLayout({
@@ -14,10 +22,10 @@ export default function RootLayout({
   children: React.ReactNode;
 }) {
   return (
-    <html lang="en" className="dark">
-      <body>
+    <html lang="en" className={inter.variable}>
+      <body className="min-h-screen bg-canvas text-ink font-sans">
         <ClientProviders>
-          {children}
+          <PageTransition>{children}</PageTransition>
         </ClientProviders>
         <SpeedInsights />
       </body>

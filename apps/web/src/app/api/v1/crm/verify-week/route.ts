@@ -1,11 +1,14 @@
 import { NextResponse } from 'next/server';
 import { syncPastWeekCalls } from '@/lib/pharmlly-service';
 import { getPharmllyCredentials } from '@/lib/pharmlly-client';
+import { requireAdmin } from '@/lib/require-session';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60; // Allow sufficient time for 1-week backfill
 
-export async function POST() {
+export async function POST(req: Request) {
+  const auth = await requireAdmin(req);
+  if (!auth.ok) return auth.response;
   try {
     const creds = await getPharmllyCredentials();
     if (!creds.accessKey || !creds.secretKey) {

@@ -1,11 +1,14 @@
 import { NextResponse } from 'next/server';
 import { connectToDatabase } from '@/lib/db';
 import { DeviceModel, CallModel } from '@/lib/models';
+import { requireSession } from '@/lib/require-session';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
 
-export async function GET() {
+export async function GET(req: Request) {
+  const auth = await requireSession(req);
+  if (!auth.ok) return auth.response;
   try {
     await connectToDatabase();
     const devices = await (DeviceModel as any).find().sort({ lastSyncTimestamp: -1, updatedAt: -1 }).exec();

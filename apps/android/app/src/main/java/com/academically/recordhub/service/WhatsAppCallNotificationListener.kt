@@ -257,8 +257,15 @@ class WhatsAppCallNotificationListener : NotificationListenerService() {
         val androidId = Settings.Secure.getString(context.contentResolver, Settings.Secure.ANDROID_ID) ?: "ANDROID_WHATSAPP_DEVICE"
         val deviceId = "ANDROID-${Build.MODEL.replace(" ", "_")}-$androidId"
 
-        // Format phone number preserving country code (+92, +91, +1, etc.) or contact name
-        val cleanPhone = com.academically.recordhub.utils.PhoneUtils.formatInternationalNumber(contactName, contactName)
+        // Resolve phone number from device contacts when notification only displays a saved contact name
+        val rawCandidate = contactName.trim()
+        val resolvedPhone = if (com.academically.recordhub.utils.PhoneUtils.isPhoneNumberLike(rawCandidate)) {
+            com.academically.recordhub.utils.PhoneUtils.formatInternationalNumber(rawCandidate, rawCandidate)
+        } else {
+            com.academically.recordhub.utils.PhoneUtils.lookupPhoneByContactName(context, rawCandidate)
+                ?: com.academically.recordhub.utils.PhoneUtils.formatInternationalNumber(rawCandidate, rawCandidate)
+        }
+        val cleanPhone = resolvedPhone
 
         val randomSuffix = (1000..9999).random()
         val idempotencyKey = "WA_${System.currentTimeMillis()}_${cleanPhone.hashCode()}_$randomSuffix"

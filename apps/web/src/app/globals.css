@@ -2,12 +2,100 @@
 @tailwind components;
 @tailwind utilities;
 
+:root {
+  --bg: #FAFAF8;
+  --surface: #FFFFFF;
+  --surface-muted: #F5F4F0;
+  --border: #E8E6E1;
+  --text: #1C1917;
+  --text-muted: #78716C;
+  --text-subtle: #A8A29E;
+
+  --accent: #0F766E;
+  --accent-hover: #115E59;
+  --accent-soft: #F0FDFA;
+  --accent-border: #99F6E4;
+
+  --success-text: #15803D;
+  --success-bg: #F0FDF4;
+  --success-border: #BBF7D0;
+
+  --warning-text: #A16207;
+  --warning-bg: #FEFCE8;
+  --warning-border: #FEF08A;
+
+  --error-text: #B91C1C;
+  --error-bg: #FEF2F2;
+  --error-border: #FECACA;
+}
+
+.dark {
+  --bg: #141413;
+  --surface: #1C1B19;
+  --surface-muted: #242320;
+  --border: #2E2D29;
+  --text: #F5F5F4;
+  --text-muted: #A8A29E;
+  --text-subtle: #78716C;
+
+  --accent: #14B8A6;
+  --accent-hover: #0D9488;
+  --accent-soft: #0F2926;
+  --accent-border: #115E59;
+
+  --success-text: #4ADE80;
+  --success-bg: #112619;
+  --success-border: #166534;
+
+  --warning-text: #FACC15;
+  --warning-bg: #26200D;
+  --warning-border: #854D0E;
+
+  --error-text: #F87171;
+  --error-bg: #2A1212;
+  --error-border: #991B1B;
+}
+
 @layer base {
   body {
-    @apply bg-navy-950 text-slate-100 antialiased font-sans selection:bg-brand-500 selection:text-white;
+    background-color: var(--bg);
+    color: var(--text);
+    @apply antialiased font-sans;
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  }
+
+  ::selection {
+    background-color: var(--accent-soft);
+    color: var(--accent);
   }
 }
 
-.glass-panel {
-  @apply bg-slate-900/80 backdrop-blur-md border border-slate-800/80 rounded-xl shadow-xl;
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+html {
+  scroll-behavior: smooth;
+}
+
+@keyframes recordhubPageEnter {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.page-transition-enter {
+  animation: recordhubPageEnter 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: opacity, transform;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .page-transition-enter {
+    animation: none;
+  }
 }

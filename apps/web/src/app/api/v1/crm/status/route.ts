@@ -2,10 +2,13 @@ import { NextResponse } from 'next/server';
 import { getPharmllyCredentials } from '@/lib/pharmlly-client';
 import { connectToDatabase } from '@/lib/db';
 import { CallModel } from '@/lib/models';
+import { requireAdmin } from '@/lib/require-session';
 
 export const dynamic = 'force-dynamic';
 
-export async function GET() {
+export async function GET(req: Request) {
+  const auth = await requireAdmin(req);
+  if (!auth.ok) return auth.response;
   try {
     const creds = await getPharmllyCredentials();
     const isConfigured = Boolean(creds.accessKey && creds.secretKey);

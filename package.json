@@ -13,7 +13,6 @@
     "dev:web": "npm run dev --workspace=apps/web",
     "build": "npm run build --workspaces --if-present",
     "test": "npm run test --workspaces --if-present",
-    "seed": "npm run seed --workspace=apps/api",
     "lint": "eslint \"**/*.{ts,tsx}\""
   },
   "devDependencies": {

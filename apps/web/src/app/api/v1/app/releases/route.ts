@@ -3,10 +3,13 @@ import { connectToDatabase } from '@/lib/db';
 import { AppReleaseModel } from '@/lib/models';
 import { getS3Client } from '@/lib/aws';
 import { PutObjectCommand, DeleteObjectCommand } from '@aws-sdk/client-s3';
+import { requireAdmin } from '@/lib/require-session';
 
 export const dynamic = 'force-dynamic';
 
-export async function GET() {
+export async function GET(req: Request) {
+  const auth = await requireAdmin(req);
+  if (!auth.ok) return auth.response;
   try {
     await connectToDatabase();
     const releases = await (AppReleaseModel as any)
@@ -23,6 +26,8 @@ export async function GET() {
 }
 
 export async function POST(req: Request) {
+  const auth = await requireAdmin(req);
+  if (!auth.ok) return auth.response;
   try {
     await connectToDatabase();
     const formData = await req.formData();
@@ -114,6 +119,8 @@ export async function POST(req: Request) {
 }
 
 export async function DELETE(req: Request) {
+  const auth = await requireAdmin(req);
+  if (!auth.ok) return auth.response;
   try {
     await connectToDatabase();
     const { searchParams } = new URL(req.url);
@@ -150,6 +157,8 @@ export async function DELETE(req: Request) {
 }
 
 export async function PATCH(req: Request) {
+  const auth = await requireAdmin(req);
+  if (!auth.ok) return auth.response;
   try {
     await connectToDatabase();
     const body = await req.json();

@@ -8,20 +8,42 @@ module.exports = {
   darkMode: 'class',
   theme: {
     extend: {
+      fontFamily: {
+        sans: ['var(--font-inter)', 'system-ui', '-apple-system', 'sans-serif'],
+      },
       colors: {
-        brand: {
-          50: '#f0fdfa',
-          100: '#ccfbf1',
-          500: '#14b8a6',
-          600: '#0d9488',
-          700: '#0f766e',
-          900: '#134e4a',
+        canvas: 'var(--bg)',
+        surface: {
+          DEFAULT: 'var(--surface)',
+          muted: 'var(--surface-muted)',
         },
-        navy: {
-          800: '#1e293b',
-          900: '#0f172a',
-          950: '#020617',
+        line: 'var(--border)',
+        ink: {
+          DEFAULT: 'var(--text)',
+          muted: 'var(--text-muted)',
+          subtle: 'var(--text-subtle)',
         },
+        accent: {
+          DEFAULT: 'var(--accent)',
+          hover: 'var(--accent-hover)',
+          soft: 'var(--accent-soft)',
+          border: 'var(--accent-border)',
+        },
+        status: {
+          successText: 'var(--success-text)',
+          successBg: 'var(--success-bg)',
+          successBorder: 'var(--success-border)',
+          warningText: 'var(--warning-text)',
+          warningBg: 'var(--warning-bg)',
+          warningBorder: 'var(--warning-border)',
+          errorText: 'var(--error-text)',
+          errorBg: 'var(--error-bg)',
+          errorBorder: 'var(--error-border)',
+        },
+      },
+      borderRadius: {
+        card: '12px',
+        control: '10px',
       },
     },
   },

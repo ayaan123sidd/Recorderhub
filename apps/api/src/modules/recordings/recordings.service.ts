@@ -21,11 +21,13 @@ export class RecordingsService {
     const region = process.env.AWS_REGION || 'ap-south-1';
     const accessKeyId = process.env.AWS_ACCESS_KEY_ID;
     const secretAccessKey = process.env.AWS_SECRET_ACCESS_KEY;
+    const endpoint = (process.env.S3_ENDPOINT || '').trim();
     this.s3Bucket = process.env.S3_BUCKET_NAME || 'recorderhub';
 
     if (accessKeyId && secretAccessKey) {
       this.s3Client = new S3Client({
         region,
+        ...(endpoint ? { endpoint, forcePathStyle: true } : {}),
         credentials: {
           accessKeyId,
           secretAccessKey,
@@ -104,7 +106,7 @@ export class RecordingsService {
     }
 
     if (!presignedPutUrl) {
-      presignedPutUrl = `${process.env.S3_ENDPOINT || 'http://localhost:9000'}/${this.s3Bucket}/${s3Key}?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Expires=900`;
+      presignedPutUrl = `${process.env.S3_ENDPOINT || 'http://localhost:9001'}/${this.s3Bucket}/${s3Key}?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Expires=900`;
     }
 
     return {

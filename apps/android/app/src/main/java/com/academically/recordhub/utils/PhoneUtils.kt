@@ -1,8 +1,78 @@
 package com.academically.recordhub.utils
 
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.provider.ContactsContract
+import androidx.core.content.ContextCompat
+
 object PhoneUtils {
 
     val NON_DIGITS_REGEX = Regex("\\D")
+
+    private val PLACEHOLDERS = setOf(
+        "unknown", "unknown contact", "whatsapp contact", "incoming call", "contact"
+    )
+
+    fun isPhoneNumberLike(rawInput: String?): Boolean {
+        val cleaned = (rawInput ?: "")
+            .trim()
+            .removePrefix("tel:")
+            .replace(Regex("@(?:c\\.us|s\\.whatsapp\\.net|lid|g\\.us)$", RegexOption.IGNORE_CASE), "")
+            .trim()
+        if (cleaned.isBlank() || PLACEHOLDERS.contains(cleaned.lowercase())) return false
+        if (cleaned.any { it.isLetter() }) return false
+        val digits = NON_DIGITS_REGEX.replace(cleaned, "")
+        return digits.length in 7..15
+    }
+
+    fun lookupContactNameByPhone(context: Context, phoneNumber: String?): String? {
+        if (!isPhoneNumberLike(phoneNumber)) return null
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
+            return null
+        }
+        return try {
+            val uri = Uri.withAppendedPath(ContactsContract.PhoneLookup.CONTENT_FILTER_URI, Uri.encode(phoneNumber!!.trim()))
+            context.contentResolver.query(
+                uri,
+                arrayOf(ContactsContract.PhoneLookup.DISPLAY_NAME),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    cursor.getString(0)?.trim()?.takeIf { it.isNotBlank() && !isPhoneNumberLike(it) }
+                } else null
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun lookupPhoneByContactName(context: Context, contactName: String?): String? {
+        val name = (contactName ?: "").trim()
+        if (name.isBlank() || PLACEHOLDERS.contains(name.lowercase()) || isPhoneNumberLike(name)) return null
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
+            return null
+        }
+        return try {
+            context.contentResolver.query(
+                ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                arrayOf(ContactsContract.CommonDataKinds.Phone.NUMBER),
+                "LOWER(${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME}) = ?",
+                arrayOf(name.lowercase()),
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val rawNum = cursor.getString(0)?.trim()
+                    if (isPhoneNumberLike(rawNum)) formatInternationalNumber(rawNum!!, "") else null
+                } else null
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
 
     /**
      * Formats any domestic or international phone number, preserving the true country code:

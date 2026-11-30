@@ -10,7 +10,12 @@ interface CacheEntry {
   expiresAt: number;
 }
 
-const memoryStore = new Map<string, CacheEntry>();
+const globalForCache = globalThis as typeof globalThis & {
+  __recordhubMemoryStore?: Map<string, CacheEntry>;
+};
+const memoryStore =
+  globalForCache.__recordhubMemoryStore ??
+  (globalForCache.__recordhubMemoryStore = new Map<string, CacheEntry>());
 
 /**
  * Get cached item (0ms retrieval from process memory)

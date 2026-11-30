@@ -1,6 +1,7 @@
 import * as XLSX from 'xlsx';
 import { connectToDatabase, withDbRetry } from '@/lib/db';
 import { CallModel, UserModel, TeamModel } from '@/lib/models';
+import { normalizeCallContactFields } from '@/lib/call-contact';
 
 export interface CounselorDailyStat {
   agentName: string;
@@ -141,12 +142,11 @@ export async function generateDailyReportData(targetDate?: Date | string): Promi
       return true;
     });
 
-    // 2. Fetch active registered counselors to ensure proper name/team mapping (excluding superadmin, dummy, and guest/resigned users)
+    // 2. Fetch active registered counselors to ensure proper name/team mapping (excluding superadmin and guest/resigned users)
     const users = await (UserModel as any)
       .find({
         role: { $nin: ['SUPER_ADMIN', 'GUEST'] },
         isGuest: { $ne: true },
-        email: { $nin: ['superadmin@academically.com', 'dummy@academically.com'] },
       })
       .sort({ firstName: 1 })
       .lean()
@@ -375,7 +375,7 @@ export function buildReportExcelBuffer(data: DailyReportData, rawCalls: any[]): 
       'Date & Time (IST)': callTimeIST || call.startTime,
       'Counselor Name': call.agentName || call.counselorName || 'Unknown',
       'Counselor Email': call.counselorEmail || '',
-      'Phone Number': call.phoneNumberMasked || call.phoneNumber || '',
+      'Phone Number': normalizeCallContactFields(call.phoneNumberMasked || call.phoneNumber, call.leadName, call.crmLeadName).phoneNumber || 'Unknown',
       Direction: call.direction || 'OUTGOING',
       Status: call.status || 'UNKNOWN',
       'Talk Duration': formatSecondsToTime(call.durationSeconds || 0),

@@ -92,7 +92,12 @@ class CallSyncWorker(
             }
 
             val token = prefs.getString("access_token", null)
-            val authHeader = if (!token.isNullOrBlank()) "Bearer $token" else "Bearer mock_jwt_token"
+            if (token.isNullOrBlank()) {
+                AppLogManager.log("WARN", "CallSyncWorker", "Missing access_token; skipping sync until user signs in.")
+                prefs.edit().putBoolean("is_logged_in", false).apply()
+                return Result.failure()
+            }
+            val authHeader = "Bearer $token"
 
             // Validate counselor account status with server (cached for 12 hours to avoid excessive invocations)
             val lastValidated = prefs.getLong("last_session_validation_ts", 0L)
@@ -148,10 +153,22 @@ class CallSyncWorker(
                             else -> "audio/mp4"
                         }
 
+                        val isNumberValid = com.academically.recordhub.utils.PhoneUtils.isPhoneNumberLike(evt.phoneNumber)
+                        val resolvedLeadName = if (isNumberValid) {
+                            com.academically.recordhub.utils.PhoneUtils.lookupContactNameByPhone(applicationContext, evt.phoneNumber)
+                                ?: "Unknown"
+                        } else {
+                            evt.phoneNumber.trim().takeIf {
+                                it.isNotBlank() && !it.equals("WhatsApp Contact", ignoreCase = true)
+                            } ?: "Unknown"
+                        }
+                        val resolvedPhone = if (isNumberValid) evt.phoneNumber else ""
+
                         CallEventDto(
                             deviceId = evt.deviceId,
                             idempotencyKey = evt.idempotencyKey,
-                            phoneNumber = evt.phoneNumber,
+                            phoneNumber = resolvedPhone,
+                            leadName = resolvedLeadName,
                             direction = evt.direction,
                             status = evt.status,
                             startTime = isoFormat.format(Date(evt.startTime)),
@@ -200,6 +217,24 @@ class CallSyncWorker(
                 if (totalSynced > 0 || pendingCallSyncs.isEmpty()) {
                     AppLogManager.log("SYNC", "CallSyncWorker", "SUCCESSFULLY synced $totalSynced call events to Cloud API ($baseUrl)")
                     syncSuccessful = true
+                    if (totalSynced > 0 && !counselorEmail.isNullOrBlank()) {
+                        try {
+                            val deviceLabel = "Android (${android.os.Build.MODEL})"
+                            api.logActivity(
+                                authHeader,
+                                com.academically.recordhub.data.remote.ActivityLogRequest(
+                                    userEmail = counselorEmail,
+                                    userName = counselorName,
+                                    action = "MOBILE_SYNC",
+                                    actionCategory = "CALLS",
+                                    description = "Synced $totalSynced call log(s) from Android ($deviceLabel)",
+                                    path = "/mobile/sync",
+                                    device = deviceLabel,
+                                    details = mapOf("syncedCount" to totalSynced)
+                                )
+                            )
+                        } catch (_: Exception) {}
+                    }
                 }
             } else {
                 syncSuccessful = true
@@ -209,10 +244,13 @@ class CallSyncWorker(
             if (syncSuccessful && pendingAudioUploads.isNotEmpty()) {
                 for (evt in pendingAudioUploads) {
                     val directUploadInfo = uploadUrlsMap[evt.idempotencyKey]
-                    if (directUploadInfo != null) {
+                    val directOk = if (directUploadInfo != null) {
                         uploadAudioDirect(api, authHeader, directUploadInfo, evt, db)
                     } else {
-                        // Fallback to initiate upload if direct presigned URL was not in response
+                        false
+                    }
+                    if (!directOk) {
+                        // Fallback to initiate/server upload if direct presigned URL was missing or failed
                         uploadAudioFile(api, baseUrl, authHeader, db, evt)
                     }
                 }

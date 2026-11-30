@@ -6,6 +6,7 @@
 import { connectToDatabase } from '@/lib/db';
 import { CallModel, PharmllyLeadCacheModel } from '@/lib/models';
 import { searchLeadByPhone, getPhoneSearchCandidates, PharmllyLead } from '@/lib/pharmlly-client';
+import { isPhoneNumberLike } from '@/lib/call-contact';
 
 export interface VerificationResult {
   phoneNumber: string;
@@ -124,11 +125,10 @@ export async function syncPastWeekCalls(): Promise<{
 
     const oneWeekAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
 
-    // Fetch all calls from the last 7 days
+    // Fetch all calls from the last 7 days (including calls missing phone digits)
     const callsInWeek = await (CallModel as any)
       .find({
         startTime: { $gte: oneWeekAgo },
-        phoneNumber: { $exists: true, $ne: '' },
       })
       .select('_id phoneNumber startTime isCrmLead crmLeadName')
       .lean()
@@ -146,13 +146,40 @@ export async function syncPastWeekCalls(): Promise<{
       };
     }
 
-    // Extract unique phone numbers
+    // Separate valid phone numbers from calls missing a valid phone number
     const uniquePhones: string[] = Array.from(
-      new Set(callsInWeek.map((c: any) => String(c.phoneNumber || '').trim()).filter(Boolean))
+      new Set(
+        callsInWeek
+          .map((c: any) => String(c.phoneNumber || '').trim())
+          .filter((p: string) => Boolean(p) && isPhoneNumberLike(p))
+      )
     );
+    const nonPhoneCallIds = callsInWeek
+      .filter((c: any) => !isPhoneNumberLike(String(c.phoneNumber || '').trim()))
+      .map((c: any) => c._id);
 
     let verifiedLeadsCalls = 0;
     let unverifiedCalls = 0;
+
+    if (nonPhoneCallIds.length > 0) {
+      const noPhoneRes = await (CallModel as any).updateMany(
+        { _id: { $in: nonPhoneCallIds } },
+        {
+          $set: {
+            isCrmLead: false,
+            crmVerifiedAt: new Date(),
+          },
+          $unset: {
+            crmLeadId: '',
+            crmLeadName: '',
+            crmLeadEmail: '',
+            crmLeadStage: '',
+            crmLeadSource: '',
+          },
+        }
+      ).exec();
+      unverifiedCalls += noPhoneRes.matchedCount ?? nonPhoneCallIds.length;
+    }
 
     // Process unique numbers with parallel batching
     const BATCH_SIZE = 15;
@@ -185,7 +212,7 @@ export async function syncPastWeekCalls(): Promise<{
             { $set: updateData }
           ).exec();
 
-          const count = updateResult.modifiedCount || 0;
+          const count = updateResult.matchedCount ?? updateResult.modifiedCount ?? 0;
           if (res.isCrmLead) {
             verifiedLeadsCalls += count;
           } else {

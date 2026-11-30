@@ -2,6 +2,20 @@ import { cacheGet, cacheSet, cacheDel } from './cache';
 import { connectToDatabase, withDbRetry } from './db';
 import { CallModel, DeviceModel, UserModel, TeamModel } from './models';
 import { buildCallSearchOrClauses } from './call-search';
+import {
+  stripPhoneDecorators,
+  isPhoneNumberLike,
+  isUsableContactName,
+  formatDisplayPhoneNumber,
+  normalizeCallContactFields,
+} from './call-contact';
+
+export {
+  stripPhoneDecorators,
+  isPhoneNumberLike,
+  isUsableContactName,
+  normalizeCallContactFields,
+};
 
 export const CALLS_CACHE_KEY = 'cache:calls:latest';
 export const CALLS_CACHE_TTL = 86400; // 24 hours cache TTL (kept fresh via incremental sync)
@@ -21,74 +35,8 @@ let lastRebuildTimestamp = 0;
 let activeRebuildCallsPromise: Promise<any[]> | null = null;
 const MIN_REBUILD_INTERVAL_MS = 5000; // Throttle full rebuilds to at most once per 5 seconds
 
-/**
- * Normalizes and formats domestic and international phone numbers, preserving their true country code:
- * - Pakistan (+92): "+92 313 2323522"
- * - India (+91): "+91 98765 43210"
- * - USA/Canada (+1): "+1 212 555 1234"
- * - UK (+44): "+44 7911 123456"
- * - UAE (+971): "+971 50 1234567"
- * - Saudi (+966): "+966 50 1234567"
- */
 export function formatPhoneNumber(rawPhone: string): string {
-  if (!rawPhone) return '';
-  const trimmed = rawPhone.trim();
-
-  // If it's a contact name with words and no '+', return it
-  if (/[a-zA-Z]/.test(trimmed) && !trimmed.startsWith('+')) {
-    return trimmed;
-  }
-
-  // 1. Explicit '+' country code prefix
-  if (trimmed.startsWith('+')) {
-    const digits = trimmed.replace(/\D/g, '');
-    if (digits.startsWith('92') && digits.length === 12) {
-      return `+92 ${digits.slice(2, 5)} ${digits.slice(5)}`;
-    }
-    if (digits.startsWith('91') && digits.length === 12) {
-      return `+91 ${digits.slice(2, 7)} ${digits.slice(7)}`;
-    }
-    if (digits.startsWith('1') && digits.length === 11) {
-      return `+1 ${digits.slice(1, 4)} ${digits.slice(4, 7)} ${digits.slice(7)}`;
-    }
-    if (digits.startsWith('44') && digits.length >= 12) {
-      return `+44 ${digits.slice(2, 6)} ${digits.slice(6)}`;
-    }
-    if (digits.startsWith('971') && digits.length >= 11) {
-      return `+971 ${digits.slice(3, 5)} ${digits.slice(5)}`;
-    }
-    if (digits.startsWith('966') && digits.length >= 11) {
-      return `+966 ${digits.slice(3, 5)} ${digits.slice(5)}`;
-    }
-    if (digits.startsWith('61') && digits.length >= 11) {
-      return `+61 ${digits.slice(2, 5)} ${digits.slice(5)}`;
-    }
-    return `+${digits}`;
-  }
-
-  const digitsOnly = trimmed.replace(/\D/g, '');
-
-  // 2. Unprefixed numbers with recognized international prefixes
-  if (digitsOnly.startsWith('92') && digitsOnly.length === 12) {
-    return `+92 ${digitsOnly.slice(2, 5)} ${digitsOnly.slice(5)}`;
-  }
-  if (digitsOnly.startsWith('91') && digitsOnly.length === 12) {
-    return `+91 ${digitsOnly.slice(2, 7)} ${digitsOnly.slice(7)}`;
-  }
-  if (digitsOnly.startsWith('1') && digitsOnly.length === 11) {
-    return `+1 ${digitsOnly.slice(1, 4)} ${digitsOnly.slice(4, 7)} ${digitsOnly.slice(7)}`;
-  }
-  if (digitsOnly.startsWith('0') && digitsOnly.length === 11) {
-    const c10 = digitsOnly.slice(1);
-    return `+91 ${c10.slice(0, 5)} ${c10.slice(5)}`;
-  }
-  if (digitsOnly.length === 10) {
-    return `+91 ${digitsOnly.slice(0, 5)} ${digitsOnly.slice(5)}`;
-  }
-  if (digitsOnly.length > 10) {
-    return `+${digitsOnly}`;
-  }
-  return rawPhone;
+  return formatDisplayPhoneNumber(rawPhone);
 }
 
 /**
@@ -129,7 +77,7 @@ export async function rebuildCallsCache(): Promise<any[]> {
       const rawCalls = await withDbRetry(async () => {
         return await (CallModel as any)
           .find()
-          .select('idempotencyKey phoneNumber phoneNumberMasked direction status startTime endTime durationSeconds simSlot isPrivate disposition channel agentName counselorEmail leadName recordingStatus s3Key audioUrl notes team deviceId createdAt updatedAt')
+          .select('idempotencyKey phoneNumber phoneNumberMasked direction status startTime endTime durationSeconds simSlot isPrivate disposition channel agentName counselorEmail leadName recordingStatus diagnosticReason s3Key audioUrl notes team deviceId createdAt updatedAt')
           .sort({ startTime: -1, createdAt: -1 })
           .limit(MAX_CACHED_CALLS)
           .lean()
@@ -192,11 +140,14 @@ export async function rebuildCallsCache(): Promise<any[]> {
           );
         })
         .map((c: any) => {
-          const formatted = formatPhoneNumber(c.phoneNumber || c.phoneNumberMasked || '');
-          if (formatted) {
-            c.phoneNumber = formatted;
-            c.phoneNumberMasked = formatted;
-          }
+          const normalized = normalizeCallContactFields(
+            c.phoneNumber || c.phoneNumberMasked || '',
+            c.leadName || c.name || '',
+            c.crmLeadName,
+          );
+          c.phoneNumber = normalized.phoneNumber;
+          c.phoneNumberMasked = normalized.phoneNumberMasked;
+          c.leadName = normalized.leadName;
           const isAns = (c.status || 'ANSWERED').toUpperCase() === 'ANSWERED';
           if (!isAns) {
             c.durationSeconds = 0;
@@ -266,11 +217,16 @@ export async function updateCallsCacheWithNewBatch(newCalls: any[]): Promise<voi
 
   try {
     const formattedBatch = newCalls.map((c: any) => {
-      const formatted = formatPhoneNumber(c.phoneNumber || c.phoneNumberMasked || '');
+      const normalized = normalizeCallContactFields(
+        c.phoneNumber || c.phoneNumberMasked || '',
+        c.leadName || c.name || '',
+        c.crmLeadName,
+      );
       return {
         ...c,
-        phoneNumber: formatted || c.phoneNumber,
-        phoneNumberMasked: formatted || c.phoneNumberMasked,
+        phoneNumber: normalized.phoneNumber,
+        phoneNumberMasked: normalized.phoneNumberMasked,
+        leadName: normalized.leadName,
       };
     });
 
@@ -375,7 +331,7 @@ export async function queryCallsFromDb(filters: {
 
       const rawCalls = await (CallModel as any)
         .find(query)
-        .select('idempotencyKey phoneNumber phoneNumberMasked direction status startTime endTime durationSeconds simSlot isPrivate disposition channel agentName counselorEmail leadName recordingStatus s3Key audioUrl notes team deviceId createdAt updatedAt')
+        .select('idempotencyKey phoneNumber phoneNumberMasked direction status startTime endTime durationSeconds simSlot isPrivate disposition channel agentName counselorEmail leadName recordingStatus diagnosticReason s3Key audioUrl notes team deviceId createdAt updatedAt')
         .sort({ startTime: -1, createdAt: -1 })
         .skip(skip)
         .limit(limit)
@@ -383,11 +339,14 @@ export async function queryCallsFromDb(filters: {
         .exec();
 
       return deduplicateCalls(rawCalls.map((c: any) => {
-        const formatted = formatPhoneNumber(c.phoneNumber || c.phoneNumberMasked || '');
-        if (formatted) {
-          c.phoneNumber = formatted;
-          c.phoneNumberMasked = formatted;
-        }
+        const normalized = normalizeCallContactFields(
+          c.phoneNumber || c.phoneNumberMasked || '',
+          c.leadName || c.name || '',
+          c.crmLeadName,
+        );
+        c.phoneNumber = normalized.phoneNumber;
+        c.phoneNumberMasked = normalized.phoneNumberMasked;
+        c.leadName = normalized.leadName;
         return c;
       }));
     });

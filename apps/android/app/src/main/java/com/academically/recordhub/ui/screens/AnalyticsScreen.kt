@@ -21,23 +21,18 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.academically.recordhub.data.local.CallEventEntity
+import com.academically.recordhub.ui.components.RecordHubCard
+import com.academically.recordhub.ui.components.RecordHubIconButton
+import com.academically.recordhub.ui.theme.RecordHubThemeTokens
 import java.text.SimpleDateFormat
 import java.util.*
-
-private val ScreenBg = Color(0xFFFAFAFA)
-private val HeaderBarBg = Color(0xFFE2E8F0)
-private val CardBg = Color(0xFFFFFFFF)
-private val TextPrimary = Color(0xFF1A1F2C)
-private val TextSecondary = Color(0xFF64748B)
-private val AmberGold = Color(0xFFFAB005)
-private val WhatsAppColor = Color(0xFF25D366)
-private val CardBorderColor = Color(0xFFE2E8F0)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AnalyticsScreen(
     callEvents: List<CallEventEntity>
 ) {
+    val colors = RecordHubThemeTokens.colors
     var selectedRange by remember { mutableStateOf("Today") }
     var showBottomSheet by remember { mutableStateOf(false) }
     var selectedSimFilter by remember { mutableStateOf("ALL") }
@@ -118,127 +113,193 @@ fun AnalyticsScreen(
         if (mins > 0) "${mins}m ${secs}s" else "${secs}s"
     }
 
-    Scaffold(
-        containerColor = ScreenBg
-    ) { paddingVals ->
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(colors.background)
+    ) {
+        com.academically.recordhub.ui.components.RecordHubTopBar(
+            title = "Analytics",
+            subtitle = "Counselor call volume & response metrics"
+        )
+
+        // 1. Channel & Date Filter Bar (Stitch)
         Column(
             modifier = Modifier
-                .fillMaxSize()
-                .padding(paddingVals)
+                .fillMaxWidth()
+                .background(colors.background)
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // 1. Top App Bar: "Analytics" + Multi-Device/SIM Icons
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .statusBarsPadding()
-                    .padding(horizontal = 20.dp, vertical = 12.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = "Analytics",
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 24.sp,
-                    color = TextPrimary
-                )
-
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                Surface(
+                    onClick = { selectedSimFilter = "ALL" },
+                    shape = RoundedCornerShape(999.dp),
+                    color = if (selectedSimFilter == "ALL") colors.surfaceContainer else colors.surface,
+                    border = if (selectedSimFilter == "ALL") null else BorderStroke(1.dp, colors.border.copy(alpha = 0.6f))
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Layers,
-                        contentDescription = "All",
-                        tint = if (selectedSimFilter == "ALL") TextPrimary else Color(0xFF94A3B8),
-                        modifier = Modifier
-                            .size(22.dp)
-                            .clickable { selectedSimFilter = "ALL" }
-                    )
-
-                    Box(
-                        modifier = Modifier
-                            .border(1.2.dp, if (selectedSimFilter == "SIM2") TextPrimary else Color(0xFF94A3B8), RoundedCornerShape(4.dp))
-                            .clickable { selectedSimFilter = if (selectedSimFilter == "SIM2") "ALL" else "SIM2" }
-                            .padding(horizontal = 5.dp, vertical = 1.dp)
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
+                        Icon(
+                            imageVector = Icons.Default.Layers,
+                            contentDescription = null,
+                            tint = if (selectedSimFilter == "ALL") colors.accent else colors.textSecondary,
+                            modifier = Modifier.size(14.dp)
+                        )
                         Text(
-                            text = "2",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = if (selectedSimFilter == "SIM2") TextPrimary else Color(0xFF94A3B8)
+                            text = "All Channels",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (selectedSimFilter == "ALL") colors.accent else colors.textSecondary
                         )
                     }
+                }
 
-                    Icon(
-                        imageVector = Icons.Default.Chat,
-                        contentDescription = "WhatsApp",
-                        tint = WhatsAppColor,
-                        modifier = Modifier.size(20.dp)
+                Surface(
+                    onClick = { selectedSimFilter = if (selectedSimFilter == "SIM2") "ALL" else "SIM2" },
+                    shape = RoundedCornerShape(999.dp),
+                    color = if (selectedSimFilter == "SIM2") colors.surfaceContainer else colors.surface,
+                    border = if (selectedSimFilter == "SIM2") null else BorderStroke(1.dp, colors.border.copy(alpha = 0.6f))
+                ) {
+                    Text(
+                        text = "SIM 2",
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (selectedSimFilter == "SIM2") colors.accent else colors.textSecondary,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                     )
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = colors.successBg
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Chat,
+                            contentDescription = null,
+                            tint = colors.successText,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = "WhatsApp",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.successText
+                        )
+                    }
                 }
             }
 
             // 2. Date Range Header Sub-bar
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(HeaderBarBg)
-                    .padding(horizontal = 14.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = colors.surface,
+                border = BorderStroke(1.dp, colors.border.copy(alpha = 0.5f)),
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Text(
-                    text = formattedRangeString,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = TextPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f).padding(end = 8.dp)
-                )
-
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = CardBg,
-                    border = BorderStroke(1.dp, CardBorderColor),
-                    modifier = Modifier.clickable { showBottomSheet = true }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f).padding(end = 8.dp)
                     ) {
-                        Text(
-                            text = selectedRange,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 12.5.sp,
-                            color = TextPrimary,
-                            maxLines = 1
-                        )
                         Icon(
-                            imageVector = Icons.Default.KeyboardArrowDown,
-                            contentDescription = "Select Range",
-                            tint = TextPrimary,
+                            imageVector = Icons.Default.CalendarToday,
+                            contentDescription = null,
+                            tint = colors.accent,
                             modifier = Modifier.size(16.dp)
                         )
+                        Text(
+                            text = formattedRangeString,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = colors.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = colors.surfaceMuted,
+                        modifier = Modifier.clickable { showBottomSheet = true }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = selectedRange,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 11.5.sp,
+                                color = colors.textPrimary,
+                                maxLines = 1
+                            )
+                            Icon(
+                                imageVector = Icons.Default.KeyboardArrowDown,
+                                contentDescription = "Select Range",
+                                tint = colors.textPrimary,
+                                modifier = Modifier.size(15.dp)
+                            )
+                        }
                     }
                 }
             }
+        }
 
             // 3. Analytics Content
             if (rangeCalls.isEmpty()) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .weight(1f),
+                        .weight(1f)
+                        .padding(16.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text(
-                        text = "No interaction since",
-                        fontSize = 15.sp,
-                        color = Color(0xFF64748B),
-                        fontWeight = FontWeight.Medium
-                    )
+                    RecordHubCard(tonal = true) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Schedule,
+                                contentDescription = null,
+                                tint = colors.textSecondary,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Column {
+                                Text(
+                                    text = "Last interaction",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = colors.textPrimary
+                                )
+                                Text(
+                                    text = "No calls recorded in this date range.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.textSecondary
+                                )
+                            }
+                        }
+                    }
                 }
             } else {
                 Column(
@@ -247,41 +308,34 @@ fun AnalyticsScreen(
                         .weight(1f)
                         .verticalScroll(rememberScrollState())
                         .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        AnalyticsCard(title = "Total Calls", value = "$totalCalls", color = AmberGold, modifier = Modifier.weight(1f))
-                        AnalyticsCard(title = "Inbound", value = "$incomingCalls", color = Color(0xFF22C55E), modifier = Modifier.weight(1f))
+                        AnalyticsCard(title = "Total Calls", value = "$totalCalls", color = colors.accent, modifier = Modifier.weight(1f))
+                        AnalyticsCard(title = "Inbound", value = "$incomingCalls", color = colors.secondaryAccent, modifier = Modifier.weight(1f))
                     }
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        AnalyticsCard(title = "Outbound", value = "$outgoingCalls", color = Color(0xFFF97316), modifier = Modifier.weight(1f))
-                        AnalyticsCard(title = "Missed", value = "$missedCalls", color = Color(0xFFEF4444), modifier = Modifier.weight(1f))
+                        AnalyticsCard(title = "Outbound", value = "$outgoingCalls", color = colors.textPrimary, modifier = Modifier.weight(1f))
+                        AnalyticsCard(title = "Missed", value = "$missedCalls", color = colors.errorText, modifier = Modifier.weight(1f))
                     }
 
                     AnalyticsCard(
                         title = "WhatsApp Calls",
                         value = "$whatsAppCalls",
-                        color = WhatsAppColor,
+                        color = colors.secondaryAccent,
                         modifier = Modifier.fillMaxWidth()
                     )
 
-                    Card(
-                        shape = RoundedCornerShape(14.dp),
-                        colors = CardDefaults.cardColors(containerColor = CardBg),
-                        border = BorderStroke(1.dp, CardBorderColor),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
+                    RecordHubCard {
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(14.dp),
+                            modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceAround,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -289,57 +343,49 @@ fun AnalyticsScreen(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 modifier = Modifier.weight(1f)
                             ) {
-                                Text("Total Talk Time", fontSize = 11.5.sp, color = TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Spacer(modifier = Modifier.height(3.dp))
-                                Text(durationFormatted, fontWeight = FontWeight.Bold, fontSize = 16.sp, color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("Total Talk Time", fontSize = 12.sp, color = colors.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(durationFormatted, fontWeight = FontWeight.Bold, fontSize = 18.sp, color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
-                            Divider(
+                            HorizontalDivider(
                                 modifier = Modifier
                                     .height(36.dp)
                                     .width(1.dp),
-                                color = CardBorderColor
+                                color = colors.border
                             )
                             Column(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 modifier = Modifier.weight(1f)
                             ) {
-                                Text("Avg Call Duration", fontSize = 11.5.sp, color = TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Spacer(modifier = Modifier.height(3.dp))
-                                Text("${avgDurationSecs}s", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("Avg Call Duration", fontSize = 12.sp, color = colors.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text("${avgDurationSecs}s", fontWeight = FontWeight.Bold, fontSize = 18.sp, color = colors.accent, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }
 
-                    Card(
-                        shape = RoundedCornerShape(14.dp),
-                        colors = CardDefaults.cardColors(containerColor = CardBg),
-                        border = BorderStroke(1.dp, CardBorderColor),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
+                    RecordHubCard {
                         Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(14.dp),
+                            modifier = Modifier.fillMaxWidth(),
                             verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            Text("Call Channels", fontWeight = FontWeight.Bold, fontSize = 13.5.sp, color = TextPrimary)
+                            Text("Call Channels", fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = colors.textPrimary)
 
-                            ChannelProgressRow(label = "SIM Slot 1", count = sim1Count, total = totalCalls, color = Color(0xFF2563EB))
-                            ChannelProgressRow(label = "SIM Slot 2", count = sim2Count, total = totalCalls, color = AmberGold)
-                            ChannelProgressRow(label = "WhatsApp", count = whatsAppCalls, total = totalCalls, color = WhatsAppColor)
+                            ChannelProgressRow(label = "SIM Slot 1", count = sim1Count, total = totalCalls, color = colors.accent)
+                            ChannelProgressRow(label = "SIM Slot 2", count = sim2Count, total = totalCalls, color = colors.textSecondary)
+                            ChannelProgressRow(label = "WhatsApp", count = whatsAppCalls, total = totalCalls, color = colors.secondaryAccent)
                         }
                     }
                 }
             }
         }
-    }
 
     // 4. Date Filter Bottom Sheet
     if (showBottomSheet) {
         ModalBottomSheet(
             onDismissRequest = { showBottomSheet = false },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = Color.White,
+            containerColor = colors.surface,
             shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
         ) {
             Column(
@@ -366,7 +412,7 @@ fun AnalyticsScreen(
                             Icon(
                                 imageVector = Icons.Default.Check,
                                 contentDescription = "Selected",
-                                tint = AmberGold,
+                                tint = colors.accent,
                                 modifier = Modifier.size(20.dp)
                             )
                             Spacer(modifier = Modifier.width(12.dp))
@@ -378,7 +424,7 @@ fun AnalyticsScreen(
                             text = option,
                             fontSize = 16.sp,
                             fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                            color = TextPrimary
+                            color = colors.textPrimary
                         )
                     }
                 }
@@ -396,27 +442,20 @@ private fun CallEventEntity.isWhatsAppCall(): Boolean =
 
 @Composable
 private fun AnalyticsCard(title: String, value: String, color: Color, modifier: Modifier = Modifier) {
-    Card(
-        shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(containerColor = CardBg),
-        border = BorderStroke(1.dp, CardBorderColor),
-        modifier = modifier
-    ) {
-        Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(3.dp)
-        ) {
+    val colors = RecordHubThemeTokens.colors
+    RecordHubCard(modifier = modifier) {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(
-                text = title, 
-                fontSize = 11.5.sp, 
-                color = TextSecondary,
+                text = title,
+                fontSize = 12.sp,
+                color = colors.textSecondary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
             Text(
-                text = value, 
-                fontSize = 19.sp, 
-                fontWeight = FontWeight.Bold, 
+                text = value,
+                fontSize = 22.sp,
+                fontWeight = FontWeight.Bold,
                 color = color,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -427,14 +466,15 @@ private fun AnalyticsCard(title: String, value: String, color: Color, modifier: 
 
 @Composable
 private fun ChannelProgressRow(label: String, count: Int, total: Int, color: Color) {
+    val colors = RecordHubThemeTokens.colors
     val fraction = if (total > 0) count.toFloat() / total.toFloat() else 0f
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Text(label, fontSize = 12.sp, color = TextPrimary, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text("$count (${(fraction * 100).toInt()}%)", fontSize = 11.5.sp, color = TextSecondary, maxLines = 1)
+            Text(label, fontSize = 12.5.sp, color = colors.textPrimary, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text("$count (${(fraction * 100).toInt()}%)", fontSize = 12.sp, color = colors.textSecondary, maxLines = 1)
         }
         LinearProgressIndicator(
             progress = { fraction },
@@ -443,7 +483,7 @@ private fun ChannelProgressRow(label: String, count: Int, total: Int, color: Col
                 .height(6.dp)
                 .clip(RoundedCornerShape(3.dp)),
             color = color,
-            trackColor = Color(0xFFF1F5F9)
+            trackColor = colors.surfaceMuted
         )
     }
 }

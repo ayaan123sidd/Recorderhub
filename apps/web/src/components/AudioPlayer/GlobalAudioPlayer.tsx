@@ -2,6 +2,7 @@
 
 import React, { useState, useRef, useEffect } from 'react';
 import { useAudioPlayer, PlaybackSpeed } from '@/contexts/AudioPlayerContext';
+import { normalizeCallContactFields } from '@/lib/call-contact';
 import { 
   Play, 
   Pause, 
@@ -65,11 +66,19 @@ export function GlobalAudioPlayer() {
     return null;
   }
 
-  const rawPhone = (currentCall.phoneNumber || currentCall.phoneNumberMasked || currentCall.phone || '').trim();
-  const displayPhone = rawPhone || 'Contact';
-  const contactName = currentCall.leadName || currentCall.name || displayPhone;
+  const normalizedContact = normalizeCallContactFields(
+    currentCall.phoneNumber || currentCall.phoneNumberMasked || currentCall.phone,
+    currentCall.leadName || currentCall.name,
+    currentCall.crmLeadName
+  );
+  const displayPhone = normalizedContact.phoneNumber || 'Unknown';
+  const contactName = normalizedContact.leadName;
   const counselorName = currentCall.agentName || currentCall.counselorName || currentCall.counselorEmail || currentCall.userEmail || 'Counselor';
+  const isWaWeb =
+    (currentCall.channel || '').toUpperCase() === 'WHATSAPP_WEB' ||
+    (currentCall.idempotencyKey || '').includes('WA_WEB');
   const isWhatsApp =
+    isWaWeb ||
     (currentCall.channel || '').toUpperCase() === 'WHATSAPP' ||
     (currentCall.disposition || '').toLowerCase().includes('whatsapp') ||
     (currentCall.idempotencyKey || '').startsWith('WA_');
@@ -79,7 +88,9 @@ export function GlobalAudioPlayer() {
   const timeFormatted = recordDate.toTimeString().slice(0, 8).replace(/:/g, '-');
   const safeContactForFile = contactName.replace(/[^a-zA-Z0-9_-]/g, '_');
   const safePhoneForFile = displayPhone.replace(/[^a-zA-Z0-9_-]/g, '_');
-  const downloadFileName = `Recording_${safeContactForFile}_${safePhoneForFile}_${dateFormatted}_${timeFormatted}.m4a`;
+  const s3ExtMatch = (currentCall.s3Key || '').match(/\.(webm|mp3|wav|m4a|3gp)$/i);
+  const fileExt = s3ExtMatch ? s3ExtMatch[1].toLowerCase() : (isWaWeb ? 'webm' : 'm4a');
+  const downloadFileName = `Recording_${safeContactForFile}_${safePhoneForFile}_${dateFormatted}_${timeFormatted}.${fileExt}`;
 
   const effectiveDuration = duration || currentCall.durationSeconds || 0;
   const progressPercent = effectiveDuration > 0 ? Math.min(100, (currentTime / effectiveDuration) * 100) : 0;

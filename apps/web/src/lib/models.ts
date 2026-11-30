@@ -12,6 +12,8 @@ const UserSchema = new Schema(
     isActive: { type: Boolean, default: true },
     isGuest: { type: Boolean, default: false },
     resignedAt: { type: Date },
+    resetPasswordTokenHash: { type: String },
+    resetPasswordExpiresAt: { type: Date },
   },
   { timestamps: true },
 );
@@ -72,7 +74,7 @@ const TeamSchema = new Schema(
   {
     organizationId: { type: String, default: '65c1f0000000000000000001' },
     name: { type: String, required: true, trim: true },
-    admin: { type: String, default: 'Rajdeep' },
+    admin: { type: String, default: '' },
     admins: [{ type: String }],
     teamLeadId: { type: String },
     teamLeadEmail: { type: String },

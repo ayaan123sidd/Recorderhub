@@ -2,17 +2,27 @@
 
 import React, { useState, useEffect, useRef } from 'react';
 import { useRouter } from 'next/navigation';
-import { User, LogOut, Building2, Shield, Check, Copy } from 'lucide-react';
+import { User, LogOut, Building2, Shield, Check, Copy, KeyRound, X, Lock } from 'lucide-react';
 import { useUserRole } from './Navigation';
+import { StatusBadge, type BadgeTone } from './ui/StatusBadge';
+import { AppCard } from './ui/AppCard';
+import { AppButton } from './ui/AppButton';
+import { AppInput } from './ui/AppInput';
 
 export function UserProfileMenu() {
   const router = useRouter();
   const [isOpen, setIsOpen] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [changePwOpen, setChangePwOpen] = useState(false);
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [changePwLoading, setChangePwLoading] = useState(false);
+  const [changePwError, setChangePwError] = useState<string | null>(null);
+  const [changePwSuccess, setChangePwSuccess] = useState<string | null>(null);
   const { role: userRole, email: userEmail } = useUserRole();
   const menuRef = useRef<HTMLDivElement>(null);
 
-  // Close dropdown when clicking outside
   useEffect(() => {
     function handleClickOutside(event: MouseEvent) {
       if (menuRef.current && !menuRef.current.contains(event.target as Node)) {
@@ -31,11 +41,11 @@ export function UserProfileMenu() {
           userRole,
           action: 'LOGOUT',
           actionCategory: 'AUTH',
-          description: `Logged out of RecordHub Web Dashboard`,
+          description: 'Logged out of RecordHub Web Dashboard',
           path: typeof window !== 'undefined' ? window.location.pathname : '/',
         });
       }).catch(() => {});
-    } catch (e) {}
+    } catch {}
 
     if (typeof window !== 'undefined') {
       localStorage.removeItem('userRole');
@@ -68,22 +78,17 @@ export function UserProfileMenu() {
     }
   };
 
-  const getRoleBadgeStyle = (role: string) => {
+  const getRoleTone = (role: string): BadgeTone => {
     switch (role.toUpperCase()) {
       case 'SUPER_ADMIN':
-        return 'bg-rose-100 text-rose-800 border-rose-300 font-extrabold';
       case 'ADMIN':
       case 'COMPANY_ADMIN':
-        return 'bg-amber-50 text-amber-700 border-amber-200';
+        return 'accent';
       case 'MANAGER':
-        return 'bg-purple-50 text-purple-700 border-purple-200';
       case 'TEAM_LEAD':
-        return 'bg-blue-50 text-blue-700 border-blue-200';
-      case 'COUNSELOR':
-      case 'AGENT':
-        return 'bg-emerald-50 text-emerald-700 border-emerald-200';
+        return 'success';
       default:
-        return 'bg-slate-50 text-slate-700 border-slate-200';
+        return 'neutral';
     }
   };
 
@@ -107,76 +112,106 @@ export function UserProfileMenu() {
     }
   };
 
+  const handleChangePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setChangePwError(null);
+    setChangePwSuccess(null);
+
+    if (newPassword.length < 6) {
+      setChangePwError('New password must be at least 6 characters.');
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      setChangePwError('New passwords do not match.');
+      return;
+    }
+
+    setChangePwLoading(true);
+    try {
+      const token = typeof window !== 'undefined' ? localStorage.getItem('access_token') : null;
+      const res = await fetch('/api/v1/auth/change-password', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({ currentPassword, newPassword }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setChangePwError(data.message || 'Failed to change password.');
+      } else {
+        setChangePwSuccess(data.message || 'Password changed successfully.');
+        setCurrentPassword('');
+        setNewPassword('');
+        setConfirmPassword('');
+      }
+    } catch {
+      setChangePwError('Network error while changing password.');
+    } finally {
+      setChangePwLoading(false);
+    }
+  };
+
   return (
     <div className="relative inline-block text-left z-50" ref={menuRef}>
-      {/* Profile Trigger Button */}
       <button
         onClick={() => setIsOpen(!isOpen)}
         aria-label="User profile menu"
-        className="w-9 h-9 rounded-full bg-white border border-slate-200 hover:border-slate-300 flex items-center justify-center text-slate-700 shadow-sm hover:shadow transition-all focus:outline-none focus:ring-2 focus:ring-rose-500/20 cursor-pointer"
+        className="w-9 h-9 rounded-full bg-surface border border-line hover:bg-surface-muted flex items-center justify-center text-ink-muted transition-colors duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/30 cursor-pointer"
       >
-        <User className="w-5 h-5 text-slate-600" />
+        <User className="w-4 h-4" />
       </button>
 
-      {/* Dropdown Menu */}
       {isOpen && (
-        <div className="absolute right-0 mt-2.5 w-72 bg-white rounded-2xl border border-slate-200 shadow-xl py-2 px-3 space-y-3 font-sans animate-in fade-in zoom-in-95 duration-100">
-          {/* User Info Header */}
-          <div className="p-2.5 bg-slate-50 rounded-xl border border-slate-100 flex items-center space-x-3">
-            <div className="w-10 h-10 rounded-full bg-rose-50 border border-rose-200 flex items-center justify-center text-rose-600 font-bold text-base shrink-0">
+        <div className="absolute right-0 mt-2 w-72 bg-surface rounded-card border border-line shadow-lg py-2.5 px-3 space-y-3 z-50">
+          <div className="p-2.5 bg-surface-muted rounded-control border border-line flex items-center gap-3">
+            <div className="w-9 h-9 rounded-full bg-accent-soft border border-accent-border flex items-center justify-center text-accent font-semibold text-sm shrink-0">
               {getUsername().charAt(0)}
             </div>
             <div className="overflow-hidden min-w-0">
-              <h4 className="font-bold text-slate-900 text-sm truncate">{getUsername()}</h4>
-              <p className="text-xs text-slate-500 truncate">{userEmail}</p>
+              <p className="font-semibold text-ink text-sm truncate">{getUsername()}</p>
+              <p className="text-xs text-ink-muted truncate">{userEmail}</p>
             </div>
           </div>
 
-          {/* User Access Level */}
-          <div className="space-y-1.5 px-1">
-            <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">
-              User Access Level
-            </label>
-            <div className="flex items-center justify-between bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">
-              <div className="flex items-center space-x-2">
-                <Shield className="w-4 h-4 text-slate-500" />
-                <span className="text-xs font-semibold text-slate-800">
-                  {getRoleLabel(userRole)}
-                </span>
+          <div className="space-y-1.5 px-0.5">
+            <span className="text-[11px] font-medium text-ink-subtle uppercase tracking-wider block">
+              Access Level
+            </span>
+            <div className="flex items-center justify-between bg-surface-muted border border-line rounded-control px-3 py-2">
+              <div className="flex items-center gap-2">
+                <Shield className="w-3.5 h-3.5 text-ink-muted" />
+                <span className="text-xs font-medium text-ink">{getRoleLabel(userRole)}</span>
               </div>
-              <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${getRoleBadgeStyle(userRole)}`}>
-                {userRole}
-              </span>
+              <StatusBadge tone={getRoleTone(userRole)}>{userRole}</StatusBadge>
             </div>
           </div>
 
-          {/* Organisation Details */}
-          <div className="space-y-1.5 px-1">
-            <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">
-              Organisation Info
-            </label>
-            <div className="bg-slate-50 border border-slate-200 rounded-lg p-2.5 space-y-1">
-              <div className="flex items-center justify-between text-xs font-semibold text-slate-800">
-                <div className="flex items-center space-x-1.5">
-                  <Building2 className="w-3.5 h-3.5 text-slate-500" />
-                  <span>Academically Global</span>
-                </div>
+          <div className="space-y-1.5 px-0.5">
+            <span className="text-[11px] font-medium text-ink-subtle uppercase tracking-wider block">
+              Organisation
+            </span>
+            <div className="bg-surface-muted border border-line rounded-control p-2.5 space-y-1.5">
+              <div className="flex items-center gap-1.5 text-xs font-medium text-ink">
+                <Building2 className="w-3.5 h-3.5 text-ink-muted" />
+                <span>Academically Global</span>
               </div>
-              <div className="flex items-center justify-between text-[11px] text-slate-500 pt-1 border-t border-slate-200/60">
+              <div className="flex items-center justify-between text-[11px] text-ink-muted pt-1.5 border-t border-line">
                 <span className="font-mono text-[10px]">ID: 65c1f000...001</span>
                 <button
                   onClick={copyOrgId}
-                  className="text-rose-600 hover:text-rose-700 font-semibold flex items-center space-x-1 hover:underline cursor-pointer"
+                  className="text-accent hover:text-accent-hover font-medium flex items-center gap-1 hover:underline cursor-pointer"
                 >
                   {copied ? (
                     <>
-                      <Check className="w-3 h-3 text-emerald-600" />
-                      <span className="text-emerald-600 text-[10px]">Copied</span>
+                      <Check className="w-3 h-3 text-status-successText" />
+                      <span className="text-status-successText text-[10px]">Copied</span>
                     </>
                   ) : (
                     <>
                       <Copy className="w-3 h-3" />
-                      <span className="text-[10px]">Copy ID</span>
+                      <span className="text-[10px]">Copy</span>
                     </>
                   )}
                 </button>
@@ -184,16 +219,98 @@ export function UserProfileMenu() {
             </div>
           </div>
 
-          {/* Logout Button */}
-          <div className="pt-1 border-t border-slate-100">
-            <button
+          <div className="pt-1 border-t border-line space-y-1.5">
+            <AppButton
+              variant="secondary"
+              size="sm"
+              className="w-full"
+              onClick={() => {
+                setIsOpen(false);
+                setChangePwError(null);
+                setChangePwSuccess(null);
+                setChangePwOpen(true);
+              }}
+            >
+              <KeyRound className="w-3.5 h-3.5" />
+              <span>Change password</span>
+            </AppButton>
+            <AppButton
+              variant="danger"
+              size="sm"
+              className="w-full"
               onClick={handleLogout}
-              className="w-full flex items-center justify-center space-x-2 bg-rose-50 hover:bg-rose-100 text-rose-600 font-semibold px-3 py-2 rounded-xl text-xs transition-colors border border-rose-100 cursor-pointer"
             >
               <LogOut className="w-3.5 h-3.5" />
-              <span>Log Out</span>
-            </button>
+              <span>Log out</span>
+            </AppButton>
           </div>
+        </div>
+      )}
+
+      {changePwOpen && (
+        <div className="fixed inset-0 z-50 bg-ink/30 flex items-center justify-center p-4">
+          <AppCard className="w-full max-w-sm p-6 relative shadow-lg">
+            <button
+              type="button"
+              onClick={() => setChangePwOpen(false)}
+              aria-label="Close"
+              className="absolute top-4 right-4 text-ink-subtle hover:text-ink p-1 rounded-control cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+
+            <h3 className="text-base font-semibold text-ink">Change password</h3>
+            <p className="text-xs text-ink-muted mt-1 mb-4">
+              Update password for {userEmail}
+            </p>
+
+            {changePwError && (
+              <div className="mb-3 bg-status-errorBg border border-status-errorBorder text-status-errorText p-2.5 rounded-control text-xs font-medium">
+                {changePwError}
+              </div>
+            )}
+            {changePwSuccess && (
+              <div className="mb-3 bg-status-successBg border border-status-successBorder text-status-successText p-2.5 rounded-control text-xs font-medium">
+                {changePwSuccess}
+              </div>
+            )}
+
+            <form onSubmit={handleChangePassword} className="space-y-3">
+              <AppInput
+                type="password"
+                value={currentPassword}
+                onChange={(e) => setCurrentPassword(e.target.value)}
+                placeholder="Current password"
+                icon={<Lock className="w-4 h-4" />}
+                required
+              />
+              <AppInput
+                type="password"
+                value={newPassword}
+                onChange={(e) => setNewPassword(e.target.value)}
+                placeholder="New password (min 6 chars)"
+                icon={<Lock className="w-4 h-4" />}
+                required
+              />
+              <AppInput
+                type="password"
+                value={confirmPassword}
+                onChange={(e) => setConfirmPassword(e.target.value)}
+                placeholder="Confirm new password"
+                icon={<Lock className="w-4 h-4" />}
+                required
+              />
+              <AppButton
+                type="submit"
+                variant="primary"
+                size="md"
+                disabled={changePwLoading}
+                className="w-full"
+              >
+                {changePwLoading ? 'Updating...' : 'Update password'}
+              </AppButton>
+            </form>
+          </AppCard>
         </div>
       )}
     </div>

@@ -32,15 +32,15 @@ import androidx.compose.ui.window.Dialog
 import com.academically.recordhub.utils.AppLogManager
 import kotlinx.coroutines.launch
 
-private val ScreenBg = Color(0xFFFAFAFA)
+private val ScreenBg = Color(0xFFFAF8FF)
 private val CardBg = Color(0xFFFFFFFF)
-private val TextPrimary = Color(0xFF1A1F2C)
-private val TextSecondary = Color(0xFF64748B)
-private val CardBorderColor = Color(0xFFE2E8F0)
-private val AmberGold = Color(0xFFFAB005)
-private val GreenActive = Color(0xFF22C55E)
-private val BluePrimary = Color(0xFF2563EB)
-private val RedDanger = Color(0xFFEF4444)
+private val TextPrimary = Color(0xFF131B2E)
+private val TextSecondary = Color(0xFF444654)
+private val CardBorderColor = Color(0xFFC4C5D7)
+private val AmberGold = Color(0xFF002696)
+private val GreenActive = Color(0xFF006B55)
+private val BluePrimary = Color(0xFF002696)
+private val RedDanger = Color(0xFFBA1A1A)
 
 @Composable
 fun SettingsScreen(
@@ -68,6 +68,14 @@ fun SettingsScreen(
     val scrollState = rememberScrollState()
     var showLogoutDialog by remember { mutableStateOf(false) }
 
+    val coroutineScope = rememberCoroutineScope()
+    var showChangePasswordDialog by remember { mutableStateOf(false) }
+    var currentPasswordInput by remember { mutableStateOf("") }
+    var newPasswordInput by remember { mutableStateOf("") }
+    var confirmPasswordInput by remember { mutableStateOf("") }
+    var changePwLoading by remember { mutableStateOf(false) }
+    var changePwError by remember { mutableStateOf<String?>(null) }
+
     val lifecycleOwner = androidx.compose.ui.platform.LocalLifecycleOwner.current
     val isNotificationListenerOn = remember {
         mutableStateOf(com.academically.recordhub.service.WhatsAppCallNotificationListener.isNotificationListenerEnabled(context))
@@ -93,26 +101,19 @@ fun SettingsScreen(
         )
     }
 
+    val colors = com.academically.recordhub.ui.theme.RecordHubThemeTokens.colors
+
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(ScreenBg)
-            .statusBarsPadding()
+            .background(colors.background)
     ) {
         // Header
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = "Settings & Profile",
-                fontWeight = FontWeight.Bold,
-                fontSize = 24.sp,
-                color = TextPrimary
-            )
-        }
+        com.academically.recordhub.ui.components.RecordHubTopBar(
+            title = "Settings & Profile",
+            subtitle = "Account, recording folder & sync preferences",
+            showAvatar = false
+        )
 
         Column(
             modifier = Modifier
@@ -144,7 +145,7 @@ fun SettingsScreen(
                     ) {
                         Text(
                             text = initials,
-                            color = TextPrimary,
+                            color = Color.White,
                             fontWeight = FontWeight.Bold,
                             fontSize = 20.sp
                         )
@@ -644,6 +645,116 @@ fun SettingsScreen(
             },
             containerColor = CardBg,
             shape = RoundedCornerShape(16.dp)
+        )
+    }
+
+    if (showChangePasswordDialog) {
+        AlertDialog(
+            onDismissRequest = { if (!changePwLoading) showChangePasswordDialog = false },
+            containerColor = CardBg,
+            shape = RoundedCornerShape(16.dp),
+            title = { Text("Change Password", fontWeight = FontWeight.Bold, color = TextPrimary) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Update password for $counselorEmail",
+                        fontSize = 12.sp,
+                        color = TextSecondary
+                    )
+                    if (changePwError != null) {
+                        Text(text = changePwError!!, color = RedDanger, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    OutlinedTextField(
+                        value = currentPasswordInput,
+                        onValueChange = { currentPasswordInput = it; changePwError = null },
+                        label = { Text("Current Password", fontSize = 12.sp) },
+                        singleLine = true,
+                        visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = newPasswordInput,
+                        onValueChange = { newPasswordInput = it; changePwError = null },
+                        label = { Text("New Password (min 6 chars)", fontSize = 12.sp) },
+                        singleLine = true,
+                        visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = confirmPasswordInput,
+                        onValueChange = { confirmPasswordInput = it; changePwError = null },
+                        label = { Text("Confirm New Password", fontSize = 12.sp) },
+                        singleLine = true,
+                        visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = !changePwLoading,
+                    colors = ButtonDefaults.buttonColors(containerColor = BluePrimary),
+                    onClick = {
+                        if (currentPasswordInput.isEmpty() || newPasswordInput.length < 6) {
+                            changePwError = "Enter current password and a new password (min 6 chars)."
+                            return@Button
+                        }
+                        if (newPasswordInput == currentPasswordInput) {
+                            changePwError = "New password must be different from current password."
+                            return@Button
+                        }
+                        if (newPasswordInput != confirmPasswordInput) {
+                            changePwError = "New passwords do not match."
+                            return@Button
+                        }
+                        coroutineScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                            changePwLoading = true
+                            changePwError = null
+                            try {
+                                val token = prefs.getString("access_token", "") ?: ""
+                                val retrofit = retrofit2.Retrofit.Builder()
+                                    .baseUrl(com.academically.recordhub.data.remote.ApiConstants.DEFAULT_BASE_URL)
+                                    .addConverterFactory(retrofit2.converter.gson.GsonConverterFactory.create())
+                                    .build()
+                                val api = retrofit.create(com.academically.recordhub.data.remote.RecordHubApi::class.java)
+                                val resp = api.changePassword(
+                                    "Bearer $token",
+                                    com.academically.recordhub.data.remote.ChangePasswordRequest(
+                                        currentPassword = currentPasswordInput,
+                                        newPassword = newPasswordInput
+                                    )
+                                )
+                                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                                    changePwLoading = false
+                                    if (resp.isSuccessful) {
+                                        showChangePasswordDialog = false
+                                        Toast.makeText(context, "Password updated successfully!", Toast.LENGTH_LONG).show()
+                                    } else {
+                                        val errJson = resp.errorBody()?.string() ?: ""
+                                        changePwError = try {
+                                            org.json.JSONObject(errJson).optString("message", "Could not change password.")
+                                        } catch (_: Exception) {
+                                            "Failed (${resp.code()})."
+                                        }
+                                    }
+                                }
+                            } catch (e: Exception) {
+                                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                                    changePwLoading = false
+                                    changePwError = "Network error: ${e.localizedMessage ?: e.message}"
+                                }
+                            }
+                        }
+                    }
+                ) {
+                    Text(if (changePwLoading) "Updating..." else "Update", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(enabled = !changePwLoading, onClick = { showChangePasswordDialog = false }) {
+                    Text("Cancel", color = TextSecondary)
+                }
+            }
         )
     }
 }

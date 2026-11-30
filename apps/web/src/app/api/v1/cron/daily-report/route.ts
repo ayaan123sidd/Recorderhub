@@ -13,10 +13,10 @@ function isAuthorized(req: Request, searchParams: URLSearchParams): boolean {
   ensureEnvLoaded();
   const configuredSecret = process.env.CRON_SECRET;
   
-  // If no secret configured in dev mode, allow for initial testing, but warn
+  // Fail closed in production if CRON_SECRET is not configured
   if (!configuredSecret) {
     console.warn('[daily-report cron] CRON_SECRET is not set in environment variables');
-    return true;
+    return process.env.NODE_ENV !== 'production';
   }
 
   const authHeader = req.headers.get('authorization');

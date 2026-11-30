@@ -4,8 +4,11 @@ import { UserModel } from '@/lib/models';
 import { cacheDel } from '@/lib/cache';
 import { COUNSELORS_CACHE_KEY } from '@/lib/cache-service';
 import bcrypt from 'bcryptjs';
+import { requireAdmin } from '@/lib/require-session';
 
 export async function POST(req: Request) {
+  const auth = await requireAdmin(req);
+  if (!auth.ok) return auth.response;
   try {
     await connectToDatabase();
     const body = await req.json();

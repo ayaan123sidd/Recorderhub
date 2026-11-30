@@ -3,6 +3,7 @@
 import React, { useState, useEffect, Suspense, useMemo, useRef } from 'react';
 import { Navigation, useUserRole } from '@/components/Navigation';
 import { UserProfileMenu } from '@/components/UserProfileMenu';
+import { normalizeCallContactFields } from '@/lib/call-contact';
 import { useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import {
@@ -100,7 +101,8 @@ function AudioCell({ call, idx, canListen = true }: { call: any; idx: number; ca
 
   const isAnswered = (call.status || 'ANSWERED').toUpperCase() === 'ANSWERED';
   const isPendingUpload = call.recordingStatus === 'PENDING_UPLOAD';
-  const isCompletedRec = call.recordingStatus === 'COMPLETED' || (Boolean(call.audioUrl) && !isPendingUpload && call.recordingStatus !== 'NONE');
+  const isFailedRec = call.recordingStatus === 'FAILED';
+  const isCompletedRec = call.recordingStatus === 'COMPLETED' || (Boolean(call.audioUrl) && !isPendingUpload && !isFailedRec && call.recordingStatus !== 'NONE');
 
   if (!canListen) {
     return (
@@ -111,11 +113,23 @@ function AudioCell({ call, idx, canListen = true }: { call: any; idx: number; ca
     );
   }
 
+  if (isFailedRec && !call.audioUrl) {
+    return (
+      <span
+        className="inline-flex items-center space-x-1 text-rose-600 font-medium text-[11px] bg-rose-50 px-2 py-0.5 rounded border border-rose-200"
+        title={call.diagnosticReason || 'Audio recording capture or upload failed'}
+      >
+        <AlertCircle className="w-3 h-3" />
+        <span>Failed</span>
+      </span>
+    );
+  }
+
   if (isPendingUpload) {
     const isRecent = call.startTime ? (Date.now() - new Date(call.startTime).getTime()) < 15 * 60 * 1000 : false;
     if (isRecent) {
       return (
-        <span className="inline-flex items-center space-x-1 text-amber-600 font-medium text-[11px] bg-amber-50 px-2 py-0.5 rounded border border-amber-200" title="Audio recording is syncing to AWS S3...">
+        <span className="inline-flex items-center space-x-1 text-amber-600 font-medium text-[11px] bg-amber-50 px-2 py-0.5 rounded border border-amber-200" title="Audio recording is syncing to storage...">
           <span className="w-2 h-2 rounded-full bg-amber-500 animate-ping inline-block mr-0.5" />
           <span>Syncing...</span>
         </span>
@@ -124,7 +138,7 @@ function AudioCell({ call, idx, canListen = true }: { call: any; idx: number; ca
     return <span className="text-slate-400 font-medium text-[11px]">No Recording</span>;
   }
 
-  if (!isAnswered || call.recordingStatus === 'NONE' || !isCompletedRec) {
+  if ((!isAnswered && !isCompletedRec) || call.recordingStatus === 'NONE' || !isCompletedRec) {
     return <span className="text-slate-400 font-medium text-[11px]">No Recording</span>;
   }
 
@@ -166,13 +180,20 @@ function AudioCell({ call, idx, canListen = true }: { call: any; idx: number; ca
     }
   }, [isThisCallActive, activePlayerDuration, audioSrc]);
 
-  const rawPhone = (call.phoneNumber || call.phoneNumberMasked || call.phone || '').trim();
-  const safePhoneForFile = (rawPhone.replace(/[^a-zA-Z0-9_-]/g, '_') || 'Contact');
-  const contactName = (call.leadName || call.name || safePhoneForFile).replace(/[^a-zA-Z0-9_-]/g, '_');
+  const normalizedAudioContact = normalizeCallContactFields(
+    call.phoneNumber || call.phoneNumberMasked || call.phone,
+    call.leadName || call.name,
+    call.crmLeadName
+  );
+  const safePhoneForFile = (normalizedAudioContact.phoneNumber.replace(/[^a-zA-Z0-9_-]/g, '_') || 'Unknown');
+  const contactName = (normalizedAudioContact.leadName || 'Unknown').replace(/[^a-zA-Z0-9_-]/g, '_');
   const recordDate = call.startTime ? new Date(call.startTime) : new Date();
   const dateFormatted = recordDate.toISOString().slice(0, 10);
   const timeFormatted = recordDate.toTimeString().slice(0, 8).replace(/:/g, '-');
-  const downloadFileName = `Recording_${contactName}_${safePhoneForFile}_${dateFormatted}_${timeFormatted}.m4a`;
+  const isWaWeb = (call.channel || '').toUpperCase() === 'WHATSAPP_WEB' || (call.idempotencyKey || '').includes('WA_WEB');
+  const s3ExtMatch = (call.s3Key || '').match(/\.(webm|mp3|wav|m4a|3gp)$/i);
+  const fileExt = s3ExtMatch ? s3ExtMatch[1].toLowerCase() : (isWaWeb ? 'webm' : 'm4a');
+  const downloadFileName = `Recording_${contactName}_${safePhoneForFile}_${dateFormatted}_${timeFormatted}.${fileExt}`;
 
   const timeDisplayStr = recordDate.toLocaleTimeString('en-US', {
     hour: '2-digit',
@@ -265,6 +286,7 @@ function AudioCell({ call, idx, canListen = true }: { call: any; idx: number; ca
 
 function SalestrailCallsInner() {
   const { role, email: userEmail, isSuperAdmin, isAdmin, isManager, isTeamLead: rawIsTeamLead, isCounselor: rawIsCounselor } = useUserRole();
+  const canVerifyCrm = isSuperAdmin || isAdmin || isManager;
   const { currentCall, isPlayerVisible } = useAudioPlayer();
   const searchParams = useSearchParams();
   const isRecordingsOnly = searchParams.get('filter') === 'recordings';
@@ -336,7 +358,7 @@ function SalestrailCallsInner() {
 
       const payload = {
         agentName: callFormAgent.trim(),
-        leadName: callFormLead.trim() || callFormPhone.trim(),
+        leadName: callFormLead.trim() || 'Unknown',
         phoneNumber: callFormPhone.trim(),
         phoneNumberMasked: callFormPhone.trim(),
         channel: callFormChannel,
@@ -535,8 +557,12 @@ function SalestrailCallsInner() {
         });
         fetchCalls();
       } else {
+        const msg =
+          res.status === 403
+            ? 'CRM verification requires an Admin or Manager session. If you logged into the Chrome extension with a counselor account, please sign back into the dashboard as Admin.'
+            : (data.error || data.message || 'Failed to verify calls with Pharmlly. Check your API keys in Settings or .env.');
         setCallsToast({
-          message: data.error || data.message || 'Failed to verify calls with Pharmlly. Check your API keys in Settings or .env.',
+          message: msg,
           type: 'error',
         });
       }
@@ -717,9 +743,6 @@ function SalestrailCallsInner() {
 
       const res = await fetch(`/api/v1/calls?${params.toString()}`, {
         cache: 'no-store',
-        headers: {
-          Authorization: 'Bearer mock_jwt_token',
-        },
         signal: abortController.signal,
       });
 
@@ -1366,10 +1389,15 @@ function SalestrailCallsInner() {
           (c.disposition || '').toLowerCase().includes('whatsapp') ||
           (c.idempotencyKey || '').startsWith('WA_');
 
+        const normalizedCsvContact = normalizeCallContactFields(
+          c.phoneNumber || c.phoneNumberMasked || '',
+          c.leadName || c.name || '',
+          c.crmLeadName
+        );
         return [
           resolveCounselorName(c),
-          c.phoneNumber || c.phoneNumberMasked || '',
-          c.leadName || c.phoneNumber || '',
+          normalizedCsvContact.phoneNumber || 'Unknown',
+          normalizedCsvContact.leadName,
           isWaWeb ? 'WhatsApp Web' : (isWa ? 'WhatsApp' : 'SIM'),
           c.startTime ? new Date(c.startTime).toLocaleString() : '',
           c.direction || 'Outbound',
@@ -1688,15 +1716,17 @@ function SalestrailCallsInner() {
               </button>
             )}
 
-            <button
-              onClick={handleVerifyPastWeekCalls}
-              disabled={isVerifyingWeek}
-              className="flex items-center space-x-2 bg-indigo-50 border border-indigo-200 hover:bg-indigo-100 text-indigo-700 font-semibold px-4 py-2.5 rounded-xl text-xs shadow-xs transition-all cursor-pointer disabled:opacity-50"
-              title="Scan and verify calls from the past 7 days against Pharmlly CRM to detect genuine leads vs friend/personal calls"
-            >
-              <RefreshCw className={`w-4 h-4 ${isVerifyingWeek ? 'animate-spin text-indigo-600' : 'text-indigo-500'}`} />
-              <span>{isVerifyingWeek ? 'Verifying 1-Week...' : 'Verify 1-Week CRM Leads'}</span>
-            </button>
+            {canVerifyCrm && (
+              <button
+                onClick={handleVerifyPastWeekCalls}
+                disabled={isVerifyingWeek}
+                className="flex items-center space-x-2 bg-indigo-50 border border-indigo-200 hover:bg-indigo-100 text-indigo-700 font-semibold px-4 py-2.5 rounded-xl text-xs shadow-xs transition-all cursor-pointer disabled:opacity-50"
+                title="Scan and verify calls from the past 7 days against Pharmlly CRM to detect genuine leads vs friend/personal calls"
+              >
+                <RefreshCw className={`w-4 h-4 ${isVerifyingWeek ? 'animate-spin text-indigo-600' : 'text-indigo-500'}`} />
+                <span>{isVerifyingWeek ? 'Verifying 1-Week...' : 'Verify 1-Week CRM Leads'}</span>
+              </button>
+            )}
 
             <button
               onClick={exportCSV}
@@ -1906,14 +1936,16 @@ function SalestrailCallsInner() {
                               Calls must be scanned against your Pharmlly CRM to verify dialed numbers against real leads.
                             </p>
                           </div>
-                          <button
-                            onClick={handleVerifyPastWeekCalls}
-                            disabled={isVerifyingWeek}
-                            className="mt-2 flex items-center space-x-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold px-4 py-2 rounded-xl shadow-xs cursor-pointer transition-all disabled:opacity-50"
-                          >
-                            <RefreshCw className={`w-3.5 h-3.5 ${isVerifyingWeek ? 'animate-spin' : ''}`} />
-                            <span>{isVerifyingWeek ? 'Verifying...' : '⚡ Verify Past 7 Days with Pharmlly CRM'}</span>
-                          </button>
+                          {canVerifyCrm && (
+                            <button
+                              onClick={handleVerifyPastWeekCalls}
+                              disabled={isVerifyingWeek}
+                              className="mt-2 flex items-center space-x-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold px-4 py-2 rounded-xl shadow-xs cursor-pointer transition-all disabled:opacity-50"
+                            >
+                              <RefreshCw className={`w-3.5 h-3.5 ${isVerifyingWeek ? 'animate-spin' : ''}`} />
+                              <span>{isVerifyingWeek ? 'Verifying...' : '⚡ Verify Past 7 Days with Pharmlly CRM'}</span>
+                            </button>
+                          )}
                         </div>
                       ) : anomalyFilter === 'non_crm' ? (
                         <div className="flex flex-col items-center justify-center py-6 space-y-3">
@@ -1926,14 +1958,16 @@ function SalestrailCallsInner() {
                               All verified calls match legitimate leads in your Pharmlly CRM, or verification has not been run yet.
                             </p>
                           </div>
-                          <button
-                            onClick={handleVerifyPastWeekCalls}
-                            disabled={isVerifyingWeek}
-                            className="mt-2 flex items-center space-x-2 bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold px-4 py-2 rounded-xl shadow-xs cursor-pointer transition-all disabled:opacity-50"
-                          >
-                            <RefreshCw className={`w-3.5 h-3.5 ${isVerifyingWeek ? 'animate-spin' : ''}`} />
-                            <span>{isVerifyingWeek ? 'Verifying...' : '⚡ Verify Past 7 Days with Pharmlly CRM'}</span>
-                          </button>
+                          {canVerifyCrm && (
+                            <button
+                              onClick={handleVerifyPastWeekCalls}
+                              disabled={isVerifyingWeek}
+                              className="mt-2 flex items-center space-x-2 bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold px-4 py-2 rounded-xl shadow-xs cursor-pointer transition-all disabled:opacity-50"
+                            >
+                              <RefreshCw className={`w-3.5 h-3.5 ${isVerifyingWeek ? 'animate-spin' : ''}`} />
+                              <span>{isVerifyingWeek ? 'Verifying...' : '⚡ Verify Past 7 Days with Pharmlly CRM'}</span>
+                            </button>
+                          )}
                         </div>
                       ) : (
                         <span>No {isRecordingsOnly ? 'recordings' : 'calls'} found matching filter. Make a call on your Android phone to log calls live!</span>
@@ -1956,31 +1990,9 @@ function SalestrailCallsInner() {
 
                     const rawPhoneInput = (call.phoneNumber || call.phoneNumberMasked || call.phone || '').trim();
                     const rawLeadName = (call.leadName || call.name || '').trim();
-
-                    let cleanPhone = rawPhoneInput;
-                    if (isWhatsApp) {
-                      // WhatsApp Calls: Do NOT automatically add +91. Print the exact phone number captured.
-                      cleanPhone = rawPhoneInput || rawLeadName || 'WhatsApp Contact';
-                    } else {
-                      // SIM Calls: preserve international prefix if present, or format 10-digit Indian numbers
-                      if (rawPhoneInput.startsWith('+')) {
-                        cleanPhone = rawPhoneInput;
-                      } else {
-                        const digitsOnly = rawPhoneInput.replace(/\D/g, '');
-                        if (digitsOnly.length === 10) {
-                          cleanPhone = `+91 ${digitsOnly.slice(0, 5)} ${digitsOnly.slice(5)}`;
-                        } else if (digitsOnly.startsWith('0') && digitsOnly.length === 11) {
-                          const c10 = digitsOnly.slice(1);
-                          cleanPhone = `+91 ${c10.slice(0, 5)} ${c10.slice(5)}`;
-                        } else if (digitsOnly.length > 10) {
-                          cleanPhone = `+${digitsOnly}`;
-                        } else {
-                          cleanPhone = rawPhoneInput || 'Contact';
-                        }
-                      }
-                    }
-
-                    const contactName = rawLeadName || cleanPhone;
+                    const normalizedRow = normalizeCallContactFields(rawPhoneInput, rawLeadName, call.crmLeadName);
+                    const cleanPhone = normalizedRow.phoneNumber;
+                    const contactName = normalizedRow.leadName;
                     const startTimeStr = call.startTime ? new Date(call.startTime).toLocaleString('en-US', {
                       month: '2-digit',
                       day: '2-digit',
@@ -2045,13 +2057,13 @@ function SalestrailCallsInner() {
                         </td>
                         {/* Phone Number */}
                         <td className="p-4 text-center font-mono font-medium text-slate-900 whitespace-nowrap">
-                          {cleanPhone}
+                          {cleanPhone || <span className="text-slate-400 italic font-sans font-normal">Unknown</span>}
                         </td>
                         {/* Name & Pharmlly Lead Verification */}
                         <td className="p-4 text-center font-medium whitespace-nowrap">
                           <div className="flex flex-col items-center justify-center space-y-0.5">
                             <div className="flex items-center space-x-1.5">
-                              <span className="font-semibold text-slate-800">{call.crmLeadName || contactName}</span>
+                              <span className="font-semibold text-slate-800">{contactName}</span>
                               {call.isCrmLead === true ? (
                                 <span
                                   className="inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-extrabold bg-emerald-100 text-emerald-800 border border-emerald-300 shadow-2xs"

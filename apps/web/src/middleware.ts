@@ -3,19 +3,33 @@ import type { NextRequest } from 'next/server';
 import { SESSION_COOKIE, verifySession } from '@/lib/session';
 
 const PROTECTED_PATHS = ['/dashboard', '/calls', '/counselors', '/device-health', '/settings', '/activity'];
+const SESSION_CACHE_TTL_MS = 15_000;
+const sessionCheckCache = new Map<string, { active: boolean; expiresAt: number }>();
 
 /**
  * Asks the server whether the session is still valid (not logged out by an admin,
- * user still active). Returns true/false, or null if the check itself failed.
+ * user still active), with a short 15s in-memory cache to avoid blocking every
+ * page navigation and prefetch on a MongoDB round-trip.
  */
-async function isSessionActive(request: NextRequest): Promise<boolean | null> {
+async function isSessionActive(request: NextRequest, token: string): Promise<boolean | null> {
+  const cached = sessionCheckCache.get(token);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.active;
+  }
+
   try {
     const res = await fetch(new URL('/api/v1/auth/session', request.nextUrl.origin), {
       headers: { cookie: request.headers.get('cookie') || '' },
       cache: 'no-store',
     });
-    if (res.status === 200) return true;
-    if (res.status === 401) return false;
+    if (res.status === 200) {
+      sessionCheckCache.set(token, { active: true, expiresAt: Date.now() + SESSION_CACHE_TTL_MS });
+      return true;
+    }
+    if (res.status === 401) {
+      sessionCheckCache.set(token, { active: false, expiresAt: Date.now() + SESSION_CACHE_TTL_MS });
+      return false;
+    }
     return null;
   } catch {
     return null;
@@ -41,10 +55,13 @@ export async function middleware(request: NextRequest) {
   // Cheap local check first: rejects missing, forged, old-format and expired tokens.
   let signedIn = Boolean(await verifySession(token));
 
-  // Then confirm with the server that it hasn't been revoked.
-  // If the server check itself fails (e.g. database briefly down), trust the signed token.
-  if (signedIn) {
-    const active = await isSessionActive(request);
+  // Then confirm with the server that it hasn't been revoked (skip on prefetch to keep navigation fast).
+  const isPrefetch =
+    request.headers.get('next-router-prefetch') === '1' ||
+    request.headers.get('purpose') === 'prefetch';
+
+  if (signedIn && token && !isPrefetch) {
+    const active = await isSessionActive(request, token);
     if (active === false) signedIn = false;
   }
 

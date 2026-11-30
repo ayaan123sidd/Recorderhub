@@ -1,8 +1,9 @@
 import { NextResponse } from 'next/server';
 import { connectToDatabase, withDbRetry } from '@/lib/db';
-import { UserSessionModel, AuditLogModel } from '@/lib/models';
+import { UserSessionModel, AuditLogModel, UserModel } from '@/lib/models';
 import { getClientIp, parseDevice } from '@/lib/activity-logger';
 import { buildDateMongoFilter } from '@/lib/date-range';
+import { requireSession, requireAdmin } from '@/lib/require-session';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -24,7 +25,7 @@ export async function POST(req: Request) {
     const body = await req.json().catch(() => ({}));
     const userAgent = req.headers.get('user-agent') || '';
     const ipAddress = getClientIp(req);
-    const device = parseDevice(userAgent);
+    const device = (body.device && String(body.device).trim()) || parseDevice(userAgent);
 
     const userEmail = (body.userEmail || '').trim().toLowerCase();
     const action = (body.action || 'PAGE_VIEW').trim();
@@ -38,6 +39,22 @@ export async function POST(req: Request) {
       return NextResponse.json({ success: false, message: 'User email is required' }, { status: 400 });
     }
 
+    const isLoginAction = action === 'LOGIN' || action === 'MOBILE_LOGIN' || action === 'EXTENSION_LOGIN';
+    let resolvedUserName = body.userName || userEmail.split('@')[0];
+    let resolvedUserRole = body.userRole || '';
+    if (!resolvedUserRole || !body.userName) {
+      const dbUser = await (UserModel as any).findOne({ email: userEmail }).select('firstName lastName role').lean();
+      if (dbUser) {
+        if (!body.userName) {
+          resolvedUserName = `${dbUser.firstName || ''} ${dbUser.lastName || ''}`.trim() || resolvedUserName;
+        }
+        if (!resolvedUserRole && dbUser.role) {
+          resolvedUserRole = dbUser.role;
+        }
+      }
+    }
+    if (!resolvedUserRole) resolvedUserRole = 'COUNSELOR';
+
     const now = new Date();
     const twelveHoursAgo = new Date(now.getTime() - 12 * 60 * 60 * 1000);
 
@@ -50,11 +67,11 @@ export async function POST(req: Request) {
       timestamp: now,
     };
 
-    // 1. Fresh Login: close any prior active sessions and start exactly 1 new session
-    if (action === 'LOGIN') {
+    // 1. Fresh Login: close prior active sessions for this same device/platform and start 1 new session
+    if (isLoginAction) {
       await withDbRetry(async () => {
         return await (UserSessionModel as any).updateMany(
-          { userEmail, status: 'ACTIVE' },
+          { userEmail, status: 'ACTIVE', device },
           { $set: { status: 'LOGGED_OUT' } }
         );
       });
@@ -64,8 +81,8 @@ export async function POST(req: Request) {
         organizationId: body.organizationId || '65c1f0000000000000000001',
         sessionId: newSessionId,
         userEmail,
-        userName: body.userName || userEmail.split('@')[0],
-        userRole: body.userRole || 'COUNSELOR',
+        userName: resolvedUserName,
+        userRole: resolvedUserRole,
         startedAt: now,
         lastActiveAt: now,
         ipAddress,
@@ -91,10 +108,11 @@ export async function POST(req: Request) {
     }
 
     if (!session) {
-      // Find latest active session for this user within the last 12 hours
+      // Find latest active session for this user + device within the last 12 hours
       session = await (UserSessionModel as any)
         .findOne({
           userEmail,
+          device,
           status: 'ACTIVE',
           lastActiveAt: { $gte: twelveHoursAgo },
         })
@@ -143,8 +161,8 @@ export async function POST(req: Request) {
       organizationId: body.organizationId || '65c1f0000000000000000001',
       sessionId: newSessionId,
       userEmail,
-      userName: body.userName || userEmail.split('@')[0],
-      userRole: body.userRole || 'COUNSELOR',
+      userName: resolvedUserName,
+      userRole: resolvedUserRole,
       startedAt: now,
       lastActiveAt: now,
       ipAddress,
@@ -168,6 +186,8 @@ export async function POST(req: Request) {
 }
 
 export async function GET(req: Request) {
+  const auth = await requireSession(req);
+  if (!auth.ok) return auth.response;
   try {
     await connectToDatabase();
     const { searchParams } = new URL(req.url);
@@ -384,6 +404,8 @@ export async function GET(req: Request) {
 }
 
 export async function DELETE(req: Request) {
+  const auth = await requireAdmin(req);
+  if (!auth.ok) return auth.response;
   try {
     await connectToDatabase();
     const [delSessions, delLogs] = await Promise.all([

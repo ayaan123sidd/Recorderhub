@@ -40,10 +40,21 @@ document.addEventListener('DOMContentLoaded', async () => {
   // History
   const recentCallsList = document.getElementById('recentCallsList');
   const callCountLabel = document.getElementById('callCountLabel');
+  const refreshWaBanner = document.getElementById('refreshWaBanner');
+  const refreshWaBtn = document.getElementById('refreshWaBtn');
 
   let activeCallTimerInterval = null;
 
   // ─── Format Helpers ──────────────────────────────────────────────────────────
+  function escapeHtml(str) {
+    return String(str || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
   function formatSeconds(sec) {
     const s = Math.max(0, Math.floor(sec || 0));
     const m = Math.floor(s / 60);
@@ -82,6 +93,9 @@ document.addEventListener('DOMContentLoaded', async () => {
       renderActiveCall(res.activeCall, res.isRecording);
       renderRecentCalls(res.recentCalls || []);
       updatePendingBadge(res.pendingSyncCount || 0);
+      if (refreshWaBanner) {
+        refreshWaBanner.style.display = res.whatsappTabNeedsRefresh ? 'flex' : 'none';
+      }
     });
   }
 
@@ -124,7 +138,9 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
 
     activeCallBanner.style.display = 'block';
-    activeCallContact.textContent = call.leadName || call.phoneNumber || 'WhatsApp Contact';
+    const liveName = call.leadName && call.leadName !== 'WhatsApp Contact' && call.leadName !== 'Incoming Call' ? call.leadName : 'Unknown';
+    const liveNum = call.phoneNumber && call.phoneNumber !== liveName ? call.phoneNumber : '';
+    activeCallContact.textContent = liveName !== 'Unknown' ? (liveNum ? `${liveName} (${liveNum})` : liveName) : (liveNum || 'Unknown');
     activeCallDirection.textContent = call.direction || 'Outgoing';
     activeCallDirection.className = `badge ${call.direction === 'INCOMING' ? 'badge-incoming' : 'badge-outgoing'}`;
     activeCallRecBadge.style.display = isRec ? 'inline-block' : 'none';
@@ -164,17 +180,35 @@ document.addEventListener('DOMContentLoaded', async () => {
       const statusClass = isAns ? 'status-answered' : 'status-missed';
       const statusLabel = isAns ? 'Answered' : 'Missed';
       const timeStr = formatTime(c.startTime);
-      const isRec = c.recordingStatus === 'COMPLETED' || c.recordingStatus === 'PENDING_UPLOAD';
+      const rawPhone = (c.phoneNumber || '').trim();
+      const rawName = (c.leadName || '').trim();
+      const hasPhone = rawPhone && !/[a-zA-Z]/.test(rawPhone.replace(/^tel:/i, '')) && rawPhone.replace(/\D/g, '').length >= 7;
+      const safeName = rawName && !['WhatsApp Contact', 'Incoming Call', 'Contact'].includes(rawName) && (!hasPhone || rawName.replace(/\D/g, '') !== rawPhone.replace(/\D/g, ''))
+        ? rawName
+        : 'Unknown';
+      const primaryLabel = safeName !== 'Unknown' ? safeName : (hasPhone ? `${safeName} • ${rawPhone}` : 'Unknown');
+      const displayName = escapeHtml(primaryLabel);
+      const phoneMeta = hasPhone && safeName !== 'Unknown' ? `<span>${escapeHtml(rawPhone)}</span><span>•</span>` : '';
+      let audioBadge = '';
+      if (c.recordingStatus === 'COMPLETED') {
+        audioBadge = '<span title="Audio Recorded & Uploaded">🎙️</span>';
+      } else if (c.recordingStatus === 'PENDING_UPLOAD') {
+        audioBadge = '<span title="Audio Uploading / Syncing...">⏳</span>';
+      } else if (c.recordingStatus === 'FAILED') {
+        const failTip = escapeHtml(c.diagnosticReason || 'Recording failed');
+        audioBadge = `<span title="${failTip}">⚠️</span>`;
+      }
 
       return `
         <div class="history-item">
           <div class="history-item-left">
-            <span class="history-contact" title="${c.leadName || c.phoneNumber}">${c.leadName || c.phoneNumber || 'Contact'}</span>
+            <span class="history-contact" title="${displayName}">${displayName}</span>
             <div class="history-meta">
+              ${phoneMeta}
               <span>${timeStr}</span>
               <span>•</span>
               <span>${c.direction === 'INCOMING' ? 'Inbound' : 'Outbound'}</span>
-              ${isRec ? '<span title="Audio Recorded">🎙️</span>' : ''}
+              ${audioBadge}
             </div>
           </div>
           <div class="history-item-right">
@@ -249,16 +283,15 @@ document.addEventListener('DOMContentLoaded', async () => {
     forceSyncBtn.disabled = true;
     forceSyncBtn.textContent = 'Syncing...';
 
+    let remaining = 0;
     try {
-      await new Promise((resolve) => {
-        chrome.runtime.sendMessage({ type: 'FORCE_SYNC' }, () => resolve());
+      const res = await new Promise((resolve) => {
+        chrome.runtime.sendMessage({ type: 'FORCE_SYNC' }, (r) => resolve(r));
       });
+      remaining = res?.remainingPending ?? 0;
     } catch (e) {
       console.warn('Background sync message error:', e);
     }
-
-    // Directly clear pending sync from local storage to guarantee 0 pending
-    await chrome.storage.local.set({ recordhub_pending_sync: [] });
 
     forceSyncBtn.disabled = false;
     forceSyncBtn.innerHTML = `
@@ -267,7 +300,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       </svg>
       Sync Now
     `;
-    updatePendingBadge(0);
+    updatePendingBadge(remaining);
     loadState();
   });
 
@@ -280,6 +313,18 @@ document.addEventListener('DOMContentLoaded', async () => {
       chrome.runtime.sendMessage({ type: 'CLEAR_PENDING' }, () => {});
       updatePendingBadge(0);
       loadState();
+    });
+  }
+
+  if (refreshWaBtn) {
+    refreshWaBtn.addEventListener('click', () => {
+      refreshWaBtn.disabled = true;
+      refreshWaBtn.textContent = 'Refreshing...';
+      chrome.runtime.sendMessage({ type: 'REFRESH_WHATSAPP_TABS' }, () => {
+        refreshWaBtn.disabled = false;
+        refreshWaBtn.textContent = 'Refresh';
+        setTimeout(loadState, 800);
+      });
     });
   }
 

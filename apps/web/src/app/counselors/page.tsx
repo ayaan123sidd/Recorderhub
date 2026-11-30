@@ -63,8 +63,8 @@ function CounselorsAndTeamsInner() {
   const [teamsList, setTeamsList] = useState<any[]>([]);
 
   const [newTeamName, setNewTeamName] = useState('');
-  const [newTeamAdmin, setNewTeamAdmin] = useState('Sachin Negi');
-  const [newTeamAppCount, setNewTeamAppCount] = useState('5 / 5');
+  const [newTeamAdmin, setNewTeamAdmin] = useState('');
+  const [newTeamAppCount, setNewTeamAppCount] = useState('0 / 0');
   const [newTeamSelectedMembers, setNewTeamSelectedMembers] = useState<string[]>([]);
   const [counselorSearchInModal, setCounselorSearchInModal] = useState('');
 
@@ -77,8 +77,7 @@ function CounselorsAndTeamsInner() {
       })
       .filter(Boolean);
 
-    const merged = Array.from(new Set([...list, 'Rajdeep', 'Sachin Negi', 'Dev', 'Finance', 'Faiz']));
-    return merged.filter(Boolean);
+    return Array.from(new Set(list));
   }, [counselors]);
 
   // Counselor Selection for Active Team Modal
@@ -190,7 +189,7 @@ function CounselorsAndTeamsInner() {
 
   const openCreateTeamModal = () => {
     setNewTeamName('');
-    const defaultLead = teamLeadsOptions[0] || 'Rajdeep';
+    const defaultLead = teamLeadsOptions[0] || '';
     setNewTeamAdmin(defaultLead);
     setNewTeamSelectedMembers([]);
     setCounselorSearchInModal('');
@@ -200,7 +199,7 @@ function CounselorsAndTeamsInner() {
   const handleCreateTeam = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newTeamName.trim()) return;
-    const adminSelected = newTeamAdmin.trim() || teamLeadsOptions[0] || 'Rajdeep';
+    const adminSelected = newTeamAdmin.trim() || teamLeadsOptions[0] || '';
     const members = newTeamSelectedMembers;
 
     // Resolve counselor user object for team lead
@@ -932,7 +931,7 @@ function CounselorsAndTeamsInner() {
 
   const filteredCounselors = counselors.filter((c) => {
     // Super Admin is never displayed in user management list
-    if ((c.role || '').toUpperCase() === 'SUPER_ADMIN' || (c.email || '').toLowerCase() === 'superadmin@academically.com') {
+    if ((c.role || '').toUpperCase() === 'SUPER_ADMIN') {
       return false;
     }
 
@@ -968,7 +967,7 @@ function CounselorsAndTeamsInner() {
 
   const userCounts = React.useMemo(() => {
     const nonAdminUsers = counselors.filter((c) => {
-      return (c.role || '').toUpperCase() !== 'SUPER_ADMIN' && (c.email || '').toLowerCase() !== 'superadmin@academically.com';
+      return (c.role || '').toUpperCase() !== 'SUPER_ADMIN';
     });
     const total = nonAdminUsers.length;
     const guest = nonAdminUsers.filter((c) => Boolean(c.isGuest || (c.role || '').toUpperCase() === 'GUEST')).length;
@@ -1753,7 +1752,7 @@ function CounselorsAndTeamsInner() {
                       <button
                         type="button"
                         onClick={() => {
-                          setSelectedAdminToAdd(teamLeadsOptions[0] || 'Rajdeep');
+                          setSelectedAdminToAdd(teamLeadsOptions[0] || '');
                           setIsAddingAdminInDrawer(true);
                         }}
                         className="text-xs font-bold text-rose-600 hover:text-rose-700 flex items-center space-x-1 hover:underline cursor-pointer"

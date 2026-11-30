@@ -5,33 +5,14 @@ import { getS3Client } from '@/lib/aws';
 import { PutObjectCommand } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { patchCallInCache, revalidateCallsCacheInBackground } from '@/lib/cache-service';
+import { requireSession } from '@/lib/require-session';
+import { parseRecordingTimestamp, recordingCorsPreflight } from '@/lib/recording-complete';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
 
-function parseTimestamp(str: string): Date | null {
-  if (!str) return null;
-  const match14 = str.match(/\b(20\d{12})\b/);
-  if (match14) {
-    const s = match14[1];
-    const year = parseInt(s.slice(0, 4), 10);
-    const month = parseInt(s.slice(4, 6), 10) - 1;
-    const day = parseInt(s.slice(6, 8), 10);
-    const hour = parseInt(s.slice(8, 10), 10);
-    const min = parseInt(s.slice(10, 12), 10);
-    const sec = parseInt(s.slice(12, 14), 10);
-    return new Date(Date.UTC(year, month, day, hour, min, sec));
-  }
-
-  const matchEpoch = str.match(/\b(1[67]\d{11})\b/);
-  if (matchEpoch) {
-    const ms = Number(matchEpoch[1]);
-    if (!isNaN(ms) && ms > 1000000000000) {
-      return new Date(ms);
-    }
-  }
-
-  return null;
+export function OPTIONS() {
+  return recordingCorsPreflight();
 }
 
 function buildPhoneRegex(digits: string): RegExp {
@@ -41,6 +22,11 @@ function buildPhoneRegex(digits: string): RegExp {
 }
 
 export async function POST(req: Request) {
+  const authHeader = req.headers.get('authorization') || '';
+  if (authHeader.startsWith('Bearer ')) {
+    const auth = await requireSession(req);
+    if (!auth.ok) return auth.response;
+  }
   try {
     await connectToDatabase();
     const body = await req.json().catch(() => ({}));
@@ -48,7 +34,7 @@ export async function POST(req: Request) {
     const digitsOnly = (callId || '').replace(/\D/g, '');
     const cleanPhone = digitsOnly.length >= 10 ? digitsOnly.slice(-10) : 'CALL';
 
-    const parsedDate = parseTimestamp(callId);
+    const parsedDate = parseRecordingTimestamp(callId);
     const callDate = parsedDate || new Date();
 
     // Format timestamp as YYYYMMDDHHmmss to mirror native phone recording naming
@@ -114,16 +100,17 @@ export async function POST(req: Request) {
     // Immediately link audioUrl and s3Key strictly to the specific Call document in MongoDB Atlas
     if (callId) {
       try {
-        const isWaRecording = (callId && callId.startsWith('WA_')) || (recordingId && recordingId.startsWith('WA_'));
+        const isWaRecording = (callId && /^WA_/i.test(callId)) || (recordingId && /^WA_/i.test(recordingId));
+        const isHex24 = Boolean(callId && /^[0-9a-fA-F]{24}$/.test(callId));
         const directQuery: any = {
           $or: [
             { idempotencyKey: callId },
-            { _id: callId.length === 24 ? callId : null }
-          ].filter((c) => c._id !== null || c.idempotencyKey)
+            ...(isHex24 ? [{ _id: callId }] : []),
+          ],
         };
 
         if (!isWaRecording) {
-          directQuery.channel = { $ne: 'WHATSAPP' };
+          directQuery.channel = { $nin: ['WHATSAPP', 'WHATSAPP_WEB'] };
           directQuery.disposition = { $not: /whatsapp/i };
           directQuery.idempotencyKey = { $not: /^WA_/i };
         }
@@ -153,9 +140,9 @@ export async function POST(req: Request) {
           };
 
           if (isWaRecording) {
-            query.channel = 'WHATSAPP';
+            query.channel = { $in: ['WHATSAPP', 'WHATSAPP_WEB'] };
           } else {
-            query.channel = { $ne: 'WHATSAPP' };
+            query.channel = { $nin: ['WHATSAPP', 'WHATSAPP_WEB'] };
             query.disposition = { $not: /whatsapp/i };
             query.idempotencyKey = { $not: /^WA_/i };
           }

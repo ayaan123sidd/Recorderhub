@@ -1,11 +1,17 @@
 import { NextResponse } from 'next/server';
 import { connectToDatabase } from '@/lib/db';
 import { CallModel, DeviceModel, UserModel } from '@/lib/models';
-import { updateCallsCacheWithNewBatch, formatPhoneNumber, patchCallInCache } from '@/lib/cache-service';
+import {
+  updateCallsCacheWithNewBatch,
+  isPhoneNumberLike,
+  normalizeCallContactFields,
+  patchCallInCache,
+} from '@/lib/cache-service';
 import { getS3Client } from '@/lib/aws';
 import { PutObjectCommand } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { verifyPhoneNumberWithCache } from '@/lib/pharmlly-service';
+import { requireSession } from '@/lib/require-session';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -22,6 +28,11 @@ export async function OPTIONS() {
 }
 
 export async function POST(req: Request) {
+  const authHeader = req.headers.get('authorization') || '';
+  if (authHeader.startsWith('Bearer ')) {
+    const auth = await requireSession(req);
+    if (!auth.ok) return auth.response;
+  }
   try {
     await connectToDatabase();
     const body = await req.json().catch(() => ({}));
@@ -58,6 +69,7 @@ export async function POST(req: Request) {
     const syncedIds: string[] = [];
     const duplicates: string[] = [];
     const newlyCreatedDocs: any[] = [];
+    const updatedPhoneNumbers: string[] = [];
     const uploadUrls: Array<{
       idempotencyKey: string;
       recordingId: string;
@@ -71,7 +83,7 @@ export async function POST(req: Request) {
     const incomingKeys = callEvents.map((e: any) => e.idempotencyKey).filter(Boolean);
     const existingCalls = await (CallModel as any).find(
       { idempotencyKey: { $in: incomingKeys } },
-      { idempotencyKey: 1, _id: 1, agentName: 1, s3Key: 1, audioUrl: 1, recordingStatus: 1, status: 1, durationSeconds: 1, endTime: 1 }
+      { idempotencyKey: 1, _id: 1, agentName: 1, phoneNumber: 1, leadName: 1, crmLeadName: 1, s3Key: 1, audioUrl: 1, recordingStatus: 1, status: 1, durationSeconds: 1, endTime: 1 }
     ).lean().exec();
     const existingKeyMap = new Map<string, any>(existingCalls.map((c: any) => [c.idempotencyKey, c]));
 
@@ -148,6 +160,7 @@ export async function POST(req: Request) {
         const mime = mimeTypeVal || 'audio/mp4';
         const ext = mime.includes('mpeg') || mime.includes('mp3') ? 'mp3'
                   : mime.includes('wav') ? 'wav'
+                  : mime.includes('webm') ? 'webm'
                   : mime.includes('3gpp') || mime.includes('3gp') ? '3gp'
                   : mime.includes('amr') ? 'amr' : 'm4a';
 
@@ -216,13 +229,27 @@ export async function POST(req: Request) {
           updateFields.status = hasDur ? 'ANSWERED' : 'UNANSWERED';
         }
 
-        if (evt.phoneNumber && evt.phoneNumber !== 'WhatsApp Contact') {
-          updateFields.phoneNumber = evt.phoneNumber;
-          updateFields.phoneNumberMasked = evt.phoneNumber;
-        }
+        const normalizedIncoming = normalizeCallContactFields(evt.phoneNumber, evt.leadName);
+        const normalizedExisting = normalizeCallContactFields(
+          existingDoc?.phoneNumber,
+          existingDoc?.leadName,
+          existingDoc?.crmLeadName,
+        );
+        const finalPhone = normalizedIncoming.phoneNumber || normalizedExisting.phoneNumber;
+        const finalLeadName =
+          normalizedIncoming.leadName !== 'Unknown'
+            ? normalizedIncoming.leadName
+            : normalizedExisting.leadName;
 
-        if (evt.leadName && evt.leadName !== 'WhatsApp Contact') {
-          updateFields.leadName = evt.leadName;
+        if (finalPhone !== existingDoc?.phoneNumber) {
+          updateFields.phoneNumber = finalPhone;
+          updateFields.phoneNumberMasked = finalPhone;
+          if (isPhoneNumberLike(finalPhone)) {
+            updatedPhoneNumbers.push(finalPhone);
+          }
+        }
+        if (finalLeadName !== existingDoc?.leadName) {
+          updateFields.leadName = finalLeadName;
         }
 
         if (evt.direction) {
@@ -241,19 +268,36 @@ export async function POST(req: Request) {
           updateFields.disposition = 'WhatsApp Web Call';
         }
 
-        // If the call already has completed recording metadata attached, preserve it
+        // Never downgrade a COMPLETED/existing recording back to NONE or overwrite its audio links
+        const alreadyCompletedRec =
+          existingDoc?.recordingStatus === 'COMPLETED' && Boolean(existingDoc?.audioUrl || existingDoc?.s3Key);
+        const alreadyHasPendingOrFailed =
+          existingDoc?.recordingStatus === 'FAILED' ||
+          (existingDoc?.recordingStatus === 'PENDING_UPLOAD' && Boolean(existingDoc?.s3Key));
+
         if (evt.recordingStatus === 'COMPLETED' && evt.audioUrl) {
           updateFields.recordingStatus = 'COMPLETED';
           if (evt.s3Key) updateFields.s3Key = evt.s3Key;
           if (evt.audioUrl) updateFields.audioUrl = evt.audioUrl;
+          updateFields.diagnosticReason = null;
+        } else if (evt.recordingStatus === 'FAILED') {
+          if (!alreadyCompletedRec) {
+            updateFields.recordingStatus = 'FAILED';
+            if (evt.diagnosticReason) updateFields.diagnosticReason = evt.diagnosticReason;
+          }
         } else if (evt.recordingStatus === 'NONE' || (!evt.hasRecording && !evt.audioUrl)) {
-          if (isWaWebEvt) {
+          if (isWaWebEvt && !alreadyCompletedRec && !alreadyHasPendingOrFailed) {
             updateFields.recordingStatus = 'NONE';
             updateFields.audioUrl = null;
             updateFields.s3Key = null;
           }
-        } else if (evt.hasRecording && !isWaWebEvt && (!isWaExisting || ((evt.idempotencyKey || '').startsWith('WA_') && !(evt.idempotencyKey || '').includes('WEB')))) {
-          // If the mobile app requested an upload URL for this existing call, generate it only if not a WhatsApp Web call
+        } else if (
+          evt.hasRecording &&
+          !alreadyCompletedRec &&
+          !existingDoc?.s3Key &&
+          (isWaWebEvt || !isWaExisting || ((evt.idempotencyKey || '').startsWith('WA_') && !(evt.idempotencyKey || '').includes('WEB')))
+        ) {
+          // Generate presigned upload URL for existing call missing an S3 key
           const uploadInfo = await generatePresignedUploadInfo(evt.idempotencyKey, evt.deviceId || 'ANDROID-DEVICE-PROD', evt.mimeType);
           updateFields.recordingStatus = 'PENDING_UPLOAD';
           updateFields.s3Key = uploadInfo.s3Key;
@@ -279,7 +323,7 @@ export async function POST(req: Request) {
 
       try {
         const rawPhone = (evt.phoneNumber || '').trim();
-        const cleanDigits = rawPhone.replace(/\D/g, '');
+        const normalizedContact = normalizeCallContactFields(rawPhone, evt.leadName);
 
         const isWaWeb = 
           (evt.channel || '').toUpperCase() === 'WHATSAPP_WEB' ||
@@ -293,7 +337,8 @@ export async function POST(req: Request) {
           (evt.disposition || '').toLowerCase().includes('whatsapp') || 
           (evt.idempotencyKey || '').startsWith('WA_');
 
-        const formattedPhone = isWhatsApp ? rawPhone : (formatPhoneNumber(rawPhone) || rawPhone);
+        const formattedPhone = normalizedContact.phoneNumber;
+        const resolvedLeadName = normalizedContact.leadName;
         const channelType = evt.channel ? evt.channel : (isWaWeb ? 'WHATSAPP_WEB' : (isWhatsApp ? 'WHATSAPP' : 'CELLULAR'));
         const cleanKey = evt.idempotencyKey || `SYNC_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
 
@@ -303,7 +348,8 @@ export async function POST(req: Request) {
 
         let uploadInfo = null;
         const isPreUploaded = evt.recordingStatus === 'COMPLETED' && evt.audioUrl;
-        if (!isPreUploaded && evt.hasRecording && !isWaWeb && (!isWhatsApp || (cleanKey.startsWith('WA_') && !cleanKey.includes('WEB')))) {
+        const isFailedRec = evt.recordingStatus === 'FAILED';
+        if (!isPreUploaded && !isFailedRec && evt.hasRecording && (!isWhatsApp || isWaWeb || (cleanKey.startsWith('WA_') && !cleanKey.includes('WEB')))) {
           uploadInfo = await generatePresignedUploadInfo(cleanKey, evt.deviceId || 'ANDROID-DEVICE-PROD', evt.mimeType);
           uploadUrls.push({
             idempotencyKey: cleanKey,
@@ -331,8 +377,9 @@ export async function POST(req: Request) {
           channel: channelType,
           agentName: resolvedAgentName,
           counselorEmail: email,
-          leadName: evt.leadName || formattedPhone || 'Contact',
+          leadName: resolvedLeadName,
           recordingStatus: evt.recordingStatus || (uploadInfo ? 'PENDING_UPLOAD' : 'NONE'),
+          diagnosticReason: evt.diagnosticReason || null,
           s3Key: evt.s3Key || uploadInfo?.s3Key || null,
           audioUrl: evt.audioUrl || uploadInfo?.audioUrl || null,
         };
@@ -377,12 +424,20 @@ export async function POST(req: Request) {
     // 3. Update in-memory calls cache incrementally (0ms MongoDB overhead)
     if (newlyCreatedDocs.length > 0) {
       await updateCallsCacheWithNewBatch(newlyCreatedDocs);
+    }
 
-      // 4. Asynchronously verify newly ingested calls against Pharmlly CRM (runs in background without blocking response)
+    // 4. Asynchronously verify newly ingested or newly numbered calls against Pharmlly CRM
+    const crmCandidatePhones = Array.from(
+      new Set([
+        ...newlyCreatedDocs.map((c: any) => c.phoneNumber).filter((p: string) => isPhoneNumberLike(p)),
+        ...updatedPhoneNumbers,
+      ])
+    );
+
+    if (crmCandidatePhones.length > 0) {
       (async () => {
         try {
-          const uniquePhones = Array.from(new Set(newlyCreatedDocs.map((c: any) => c.phoneNumber).filter(Boolean)));
-          for (const phone of uniquePhones) {
+          for (const phone of crmCandidatePhones) {
             const leadInfo = await verifyPhoneNumberWithCache(phone);
             if (leadInfo) {
               const updateData: any = {
@@ -400,7 +455,10 @@ export async function POST(req: Request) {
                 if (leadInfo.leadSource) updateData.crmLeadSource = leadInfo.leadSource;
               }
               await (CallModel as any).updateMany(
-                { phoneNumber: phone, isCrmLead: { $exists: false } },
+                {
+                  phoneNumber: phone,
+                  $or: [{ isCrmLead: { $exists: false } }, { isCrmLead: false }],
+                },
                 { $set: updateData }
               ).catch(() => {});
             }
@@ -409,6 +467,19 @@ export async function POST(req: Request) {
           console.warn('Background Pharmlly verification error in batch-sync:', crmErr);
         }
       })();
+    }
+
+    // Tag unnumbered newly created calls as non-CRM so UI never leaves them unbadged when CRM is active
+    if (newlyCreatedDocs.length > 0) {
+      const unnumberedKeys = newlyCreatedDocs
+        .filter((c: any) => !isPhoneNumberLike(c.phoneNumber) && c.idempotencyKey)
+        .map((c: any) => c.idempotencyKey);
+      if (unnumberedKeys.length > 0) {
+        (CallModel as any).updateMany(
+          { idempotencyKey: { $in: unnumberedKeys }, isCrmLead: { $exists: false } },
+          { $set: { isCrmLead: false, crmVerifiedAt: new Date() } }
+        ).catch(() => {});
+      }
     }
 
     console.log(`Batch sync completed: ${syncedIds.length} synced, ${duplicates.length} dups, ${uploadUrls.length} S3 presigned URLs generated.`);
@@ -422,6 +493,6 @@ export async function POST(req: Request) {
     });
   } catch (err: any) {
     console.error('Critical error in batch-sync API route:', err);
-    return NextResponse.json({ message: err.message || 'Error syncing calls', stack: err.stack }, { status: 500 });
+    return NextResponse.json({ message: err.message || 'Error syncing calls' }, { status: 500 });
   }
 }

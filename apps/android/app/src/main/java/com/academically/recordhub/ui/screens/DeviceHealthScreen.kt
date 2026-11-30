@@ -24,17 +24,22 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.academically.recordhub.ui.components.BadgeTone
+import com.academically.recordhub.ui.components.RecordHubCard
+import com.academically.recordhub.ui.components.StatusBadge
 import com.academically.recordhub.ui.theme.*
 
 @Composable
 fun DeviceHealthScreen() {
+    val colors = RecordHubThemeTokens.colors
     val scrollState = rememberScrollState()
     val deviceModel = "${Build.MANUFACTURER.replaceFirstChar { it.uppercase() }} ${Build.MODEL} (Android ${Build.VERSION.RELEASE})"
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(Navy950)
+            .background(colors.background)
+            .statusBarsPadding()
             .verticalScroll(scrollState)
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -45,53 +50,30 @@ fun DeviceHealthScreen() {
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column {
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = "Device Health & Status",
-                    color = Color.White,
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Bold
+                    color = colors.textPrimary,
+                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
                 )
                 Text(
                     text = "Hardware compatibility & background telemetry",
-                    color = Slate400,
-                    fontSize = 11.5.sp
+                    color = colors.textSecondary,
+                    style = MaterialTheme.typography.bodySmall
                 )
             }
 
-            Surface(
-                color = Emerald500.copy(alpha = 0.15f),
-                shape = RoundedCornerShape(20.dp),
-                border = androidx.compose.foundation.BorderStroke(1.dp, Emerald500.copy(alpha = 0.3f))
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(6.dp)
-                            .clip(CircleShape)
-                            .background(Emerald400)
-                    )
-                    Text(
-                        text = "HEALTHY",
-                        color = Emerald400,
-                        fontSize = 10.5.sp,
-                        fontWeight = FontWeight.ExtraBold
-                    )
-                }
-            }
+            StatusBadge(text = "HEALTHY", tone = BadgeTone.SUCCESS)
         }
 
         // Diagnostic Cards
         HealthStatusCard(
             title = "Hardware Model & OS",
             value = deviceModel,
-            sub = "RecordHub Client v1.0.4-prod • API 34",
+            sub = "RecordHub Client v${com.academically.recordhub.BuildConfig.VERSION_NAME} • API ${Build.VERSION.SDK_INT}",
             icon = Icons.Default.Smartphone,
-            iconTint = BrandTeal400
+            iconBg = colors.surfaceContainer,
+            iconTint = colors.accent
         )
 
         HealthStatusCard(
@@ -99,7 +81,8 @@ fun DeviceHealthScreen() {
             value = "Unrestricted / Bypass Active",
             sub = "OS Doze Mode background execution enabled",
             icon = Icons.Default.BatteryFull,
-            iconTint = Emerald400
+            iconBg = colors.secondarySoft,
+            iconTint = colors.secondaryAccent
         )
 
         HealthStatusCard(
@@ -107,7 +90,8 @@ fun DeviceHealthScreen() {
             value = "Media Storage Framework Authorized",
             sub = "Scanning native phone call recordings (.m4a, .mp3, .wav)",
             icon = Icons.Default.FolderSpecial,
-            iconTint = BrandTeal400
+            iconBg = colors.surfaceContainer,
+            iconTint = colors.accent
         )
 
         HealthStatusCard(
@@ -115,7 +99,8 @@ fun DeviceHealthScreen() {
             value = "AWS S3 & REST API Connected",
             sub = "Direct 1-step presigned PUT sync active (ap-south-1)",
             icon = Icons.Default.Sync,
-            iconTint = Indigo400
+            iconBg = colors.secondarySoft,
+            iconTint = colors.secondaryAccent
         )
 
         HealthStatusCard(
@@ -123,7 +108,8 @@ fun DeviceHealthScreen() {
             value = "HIPAA & Enterprise Compliant",
             sub = "AES-256 encrypted transit strictly bound to counselor ID",
             icon = Icons.Default.Security,
-            iconTint = Emerald400
+            iconBg = colors.secondarySoft,
+            iconTint = colors.secondaryAccent
         )
     }
 }
@@ -134,23 +120,19 @@ fun HealthStatusCard(
     value: String,
     sub: String,
     icon: ImageVector,
+    iconBg: Color,
     iconTint: Color
 ) {
-    Card(
-        colors = CardDefaults.cardColors(containerColor = Navy900),
-        shape = RoundedCornerShape(14.dp),
-        border = androidx.compose.foundation.BorderStroke(1.dp, Navy800),
-        modifier = Modifier.fillMaxWidth()
-    ) {
+    val colors = RecordHubThemeTokens.colors
+    RecordHubCard {
         Row(
-            modifier = Modifier.padding(14.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
                 modifier = Modifier
-                    .size(40.dp)
+                    .size(42.dp)
                     .clip(RoundedCornerShape(12.dp))
-                    .background(iconTint.copy(alpha = 0.12f)),
+                    .background(iconBg),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
@@ -169,24 +151,24 @@ fun HealthStatusCard(
             ) {
                 Text(
                     text = title,
-                    color = Slate400,
-                    fontSize = 11.sp,
+                    color = colors.textSecondary,
+                    fontSize = 11.5.sp,
                     fontWeight = FontWeight.Medium,
                     maxLines = 1,
                     overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                 )
                 Text(
                     text = value,
-                    fontWeight = FontWeight.Bold,
-                    color = Color.White,
-                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.textPrimary,
+                    fontSize = 14.sp,
                     maxLines = 2,
                     overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                 )
                 Text(
                     text = sub,
-                    color = Slate500,
-                    fontSize = 10.5.sp,
+                    color = colors.textTertiary,
+                    fontSize = 11.sp,
                     maxLines = 2,
                     overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                 )

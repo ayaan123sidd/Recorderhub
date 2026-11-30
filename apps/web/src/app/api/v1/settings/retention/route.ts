@@ -6,12 +6,15 @@ import {
   GetBucketLifecycleConfigurationCommand, 
   PutBucketLifecycleConfigurationCommand 
 } from '@aws-sdk/client-s3';
+import { requireAdmin } from '@/lib/require-session';
 
 export const dynamic = 'force-dynamic';
 
 const DEFAULT_RETENTION_DAYS = Number(process.env.DATA_RETENTION_DAYS) || Number(process.env.RECORDING_RETENTION_DAYS) || 365;
 
-export async function GET() {
+export async function GET(req: Request) {
+  const auth = await requireAdmin(req);
+  if (!auth.ok) return auth.response;
   try {
     await connectToDatabase();
 
@@ -54,10 +57,15 @@ export async function GET() {
 }
 
 export async function POST(req: Request) {
+  const auth = await requireAdmin(req);
+  if (!auth.ok) return auth.response;
   try {
     await connectToDatabase();
     const body = await req.json().catch(() => ({}));
-    const retentionDays = Number(body.retentionDays) || DEFAULT_RETENTION_DAYS;
+    const rawDays = Number(body.retentionDays);
+    const retentionDays = Number.isFinite(rawDays) && rawDays >= 1
+      ? Math.min(3650, Math.round(rawDays))
+      : DEFAULT_RETENTION_DAYS;
 
     // 1. Persist retention setting in MongoDB
     await (SystemSettingModel as any).findOneAndUpdate(
@@ -116,7 +124,7 @@ export async function POST(req: Request) {
       retentionDays,
       s3Updated,
       s3Warning,
-      message: `Successfully set data retention policy to ${retentionDays} days (${retentionDays >= 365 ? `${Math.round(retentionDays / 365)} Year` : `${Math.round(retentionDays / 30)} Months`}). Call logs and recordings are preserved for up to 1 year.` 
+      message: `Data retention policy updated to ${retentionDays} days (${s3Updated ? 'S3/MinIO lifecycle active' : 'saved in database'}).` 
     });
   } catch (err: any) {
     return NextResponse.json({ error: err.message || 'Failed to update retention policy' }, { status: 500 });

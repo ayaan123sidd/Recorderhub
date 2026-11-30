@@ -2,10 +2,12 @@ import { NextResponse } from 'next/server';
 import { promises as fs } from 'fs';
 import path from 'path';
 import { getS3Client } from '@/lib/aws';
-import { GetObjectCommand, HeadObjectCommand } from '@aws-sdk/client-s3';
 import { connectToDatabase, withDbRetry } from '@/lib/db';
 import { CallModel } from '@/lib/models';
-import { cacheGet, cacheSet } from '@/lib/cache';
+import { cacheGet } from '@/lib/cache';
+import { requireSession } from '@/lib/require-session';
+import { findAndVerifyS3Object, shouldProxyStorageStream } from '@/lib/recording-complete';
+import { serveS3Audio } from '@/lib/audio-stream';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -19,30 +21,34 @@ function getUploadsDir() {
 }
 
 export async function GET(req: Request, { params }: { params: { id: string } }) {
+  const auth = await requireSession(req);
+  if (!auth.ok) return auth.response;
   try {
-    let recordingId = params.id;
+    let recordingId = decodeURIComponent(params.id || '');
     let s3KeyTarget: string | null = null;
 
-    // Check fast Redis cache before touching database
-    const directCacheKey = `s3:audio:${params.id}`;
-    const directCachedUrl = await cacheGet<string>(directCacheKey);
-    if (directCachedUrl) {
-      return NextResponse.redirect(directCachedUrl, 307);
+    const directCacheKey = `s3:audio:${recordingId}`;
+    if (!shouldProxyStorageStream()) {
+      const directCachedUrl = await cacheGet<string>(directCacheKey);
+      if (directCachedUrl) {
+        return NextResponse.redirect(directCachedUrl, 307);
+      }
     }
 
-    // 1. Resolve actual recordingId or s3Key from MongoDB using flexible lookup
+    // 1. Resolve actual recordingId or s3Key from MongoDB
     try {
       await connectToDatabase();
-      const isHex24 = typeof params.id === 'string' && /^[0-9a-fA-F]{24}$/.test(params.id);
+      const isHex24 = /^[0-9a-fA-F]{24}$/.test(recordingId);
+      const escapedId = recordingId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       const query: any = {
         $or: [
-          { idempotencyKey: params.id },
-          { audioUrl: { $regex: params.id, $options: 'i' } },
-          { s3Key: { $regex: params.id, $options: 'i' } },
+          { idempotencyKey: recordingId },
+          { audioUrl: { $regex: escapedId, $options: 'i' } },
+          { s3Key: { $regex: escapedId, $options: 'i' } },
         ],
       };
       if (isHex24) {
-        query.$or.push({ _id: params.id });
+        query.$or.push({ _id: recordingId });
       }
 
       const callDoc = await withDbRetry(async () => {
@@ -50,130 +56,38 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
       });
 
       if (callDoc) {
-        if (callDoc.s3Key) {
-          s3KeyTarget = callDoc.s3Key;
-        }
+        if (callDoc.s3Key) s3KeyTarget = callDoc.s3Key;
         if (callDoc.audioUrl) {
           const match = callDoc.audioUrl.match(/recordings\/([^\/]+)\/audio/);
-          if (match && match[1]) {
-            recordingId = match[1];
-          }
+          if (match && match[1]) recordingId = match[1];
         }
       }
     } catch (dbErr: any) {
       console.log(`[AudioRoute] DB lookup notice for ${recordingId}:`, dbErr?.message || dbErr);
     }
 
-    // 2. Try fetching from AWS S3 Bucket via direct Presigned GET URL
+    // 2. Serve from S3 / MinIO
     const s3Info = getS3Client();
     if (s3Info) {
       try {
-        const parts = recordingId.split('_');
-        const agentPrefix1 = parts.length >= 2 ? parts.slice(0, 2).join('_') : '';
-        const agentPrefix2 = parts.length >= 1 ? parts[0] : '';
-
-        const candidateKeys: string[] = [];
-        if (s3KeyTarget) candidateKeys.push(s3KeyTarget);
-        if (agentPrefix1) {
-          candidateKeys.push(`recordings/${agentPrefix1}/${recordingId}.webm`);
-          candidateKeys.push(`recordings/${agentPrefix1}/${recordingId}.mp3`);
-          candidateKeys.push(`recordings/${agentPrefix1}/${recordingId}.m4a`);
-          candidateKeys.push(`recordings/${agentPrefix1}/${recordingId}.wav`);
-          candidateKeys.push(`recordings/${agentPrefix1}/${recordingId}`);
-        }
-        if (agentPrefix2 && agentPrefix2 !== agentPrefix1) {
-          candidateKeys.push(`recordings/${agentPrefix2}/${recordingId}.webm`);
-          candidateKeys.push(`recordings/${agentPrefix2}/${recordingId}.mp3`);
-          candidateKeys.push(`recordings/${agentPrefix2}/${recordingId}.m4a`);
-          candidateKeys.push(`recordings/${agentPrefix2}/${recordingId}.wav`);
-          candidateKeys.push(`recordings/${agentPrefix2}/${recordingId}`);
-        }
-        candidateKeys.push(`recordings/${recordingId}.webm`);
-        candidateKeys.push(`recordings/${recordingId}.mp3`);
-        candidateKeys.push(`recordings/${recordingId}.m4a`);
-        candidateKeys.push(`recordings/${recordingId}.wav`);
-        candidateKeys.push(`recordings/${recordingId}.3gp`);
-        candidateKeys.push(`recordings/${recordingId}`);
-        candidateKeys.push(`${recordingId}.webm`);
-        candidateKeys.push(`${recordingId}.mp3`);
-        candidateKeys.push(`${recordingId}.m4a`);
-
-        let resolvedS3Key: string | null = null;
-
-        for (const key of candidateKeys) {
-          try {
-            await s3Info.client.send(new HeadObjectCommand({ Bucket: s3Info.bucket, Key: key }));
-            resolvedS3Key = key;
-            break;
-          } catch {
-            // candidate key not in bucket, continue
-          }
-        }
-
-        // Intelligent prefix fallback: If direct candidate keys missed, search counselor folder by phone digits
-        if (!resolvedS3Key && (agentPrefix1 || agentPrefix2)) {
-          try {
-            const { ListObjectsV2Command } = await import('@aws-sdk/client-s3');
-            const searchPrefix = `recordings/${agentPrefix1 || agentPrefix2}/`;
-            const listRes = await s3Info.client.send(new ListObjectsV2Command({
-              Bucket: s3Info.bucket,
-              Prefix: searchPrefix,
-              MaxKeys: 50
-            }));
-            const digits = recordingId.replace(/\D/g, '');
-            const cleanDigits = digits.length >= 10 ? digits.slice(-10) : '';
-            if (cleanDigits && listRes.Contents) {
-              const matchedObj = listRes.Contents.find(o => o.Key && o.Key.includes(cleanDigits));
-              if (matchedObj?.Key) {
-                resolvedS3Key = matchedObj.Key;
-              }
-            }
-          } catch {
-            // ignore listing fallback error
-          }
-        }
-
-        if (resolvedS3Key) {
-          const S3_CACHE_KEY = `s3:audio:${resolvedS3Key}`;
-
-          // Check in-memory cache for instant 0ms redirect
-          const cachedUrl = await cacheGet<string>(S3_CACHE_KEY);
-          if (cachedUrl) {
-            return NextResponse.redirect(cachedUrl, 307);
-          }
-
-          const { getSignedUrl } = await import('@aws-sdk/s3-request-presigner');
-          const ext = resolvedS3Key.endsWith('.mp3') ? 'mp3' : resolvedS3Key.endsWith('.wav') ? 'wav' : resolvedS3Key.endsWith('.webm') ? 'webm' : 'm4a';
-          const mime = ext === 'mp3' ? 'audio/mpeg' : ext === 'wav' ? 'audio/wav' : ext === 'webm' ? 'audio/webm' : 'audio/mp4';
-          const downloadFilename = `Recording_${recordingId}.${ext}`;
-
-          const command = new GetObjectCommand({
-            Bucket: s3Info.bucket,
-            Key: resolvedS3Key,
-            ResponseContentType: mime,
-            ResponseContentDisposition: `inline; filename="${downloadFilename}"`,
-          });
-          const presignedUrl = await getSignedUrl(s3Info.client, command, { expiresIn: 3600 });
-
-          // Cache in memory for 55 minutes
-          await cacheSet(S3_CACHE_KEY, presignedUrl, 3300);
-          await cacheSet(directCacheKey, presignedUrl, 3300);
-
-          return NextResponse.redirect(presignedUrl, 307);
+        const found = await findAndVerifyS3Object(s3Info, recordingId, s3KeyTarget);
+        if (found) {
+          return await serveS3Audio(req, s3Info, found.key, recordingId, found.contentType, directCacheKey);
         }
       } catch (s3Err) {
-        console.warn(`S3 Presigned lookup error for ${recordingId}:`, s3Err);
+        console.warn(`S3 lookup/stream error for ${recordingId}:`, s3Err);
       }
     }
 
-    // 3. Try fetching from Local Disk Storage fallback
+    // 3. Local Disk Storage fallback
     const uploadsDir = getUploadsDir();
     const possibleLocalFiles = [
+      path.join(uploadsDir, `${recordingId}.webm`),
       path.join(uploadsDir, `${recordingId}.mp3`),
       path.join(uploadsDir, `${recordingId}.m4a`),
       path.join(uploadsDir, `${recordingId}.wav`),
       path.join(uploadsDir, `${recordingId}.3gp`),
-      path.join(uploadsDir, `${recordingId}`)
+      path.join(uploadsDir, `${recordingId}`),
     ];
 
     const createAudioResponse = (buffer: Buffer, mimeType: string = 'audio/mp4') => {
@@ -214,7 +128,8 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
       try {
         const buffer = await fs.readFile(filePath);
         if (buffer.length > 0) {
-          const mime = filePath.endsWith('.wav') ? 'audio/wav'
+          const mime = filePath.endsWith('.webm') ? 'audio/webm'
+                     : filePath.endsWith('.wav') ? 'audio/wav'
                      : filePath.endsWith('.mp3') ? 'audio/mpeg'
                      : filePath.endsWith('.3gp') ? 'audio/3gpp'
                      : 'audio/mp4';

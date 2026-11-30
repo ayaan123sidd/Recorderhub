@@ -7,6 +7,7 @@ import * as XLSX from 'xlsx';
 import { 
   Download, 
   ChevronDown, 
+  ChevronRight,
   User, 
   MessageSquare, 
   RefreshCw, 
@@ -27,9 +28,23 @@ import {
   Monitor,
   ExternalLink,
   ShieldCheck,
-  Laptop
+  Laptop,
+  PhoneCall,
+  BarChart3,
+  Globe,
+  Timer
 } from 'lucide-react';
 import Link from 'next/link';
+import {
+  ResponsiveContainer,
+  BarChart,
+  Bar,
+  XAxis,
+  YAxis,
+  CartesianGrid,
+  Tooltip,
+  Cell,
+} from 'recharts';
 import { isInternationalSimCall } from '@recordhub/shared';
 import { CALL_DATE_RANGE_OPTIONS, formatDateRangeSpan, isDateInRange } from '@/lib/date-range';
 
@@ -48,6 +63,11 @@ export default function RecorderHubDashboard() {
   const [activeUsersCount, setActiveUsersCount] = useState<number>(0);
   const [dashboardOpensToday, setDashboardOpensToday] = useState<number>(0);
   const [expandedSessions, setExpandedSessions] = useState<Record<string, boolean>>({});
+  const [chartMounted, setChartMounted] = useState(false);
+
+  useEffect(() => {
+    setChartMounted(true);
+  }, []);
 
   type DashSortField = 'name' | 'total' | 'answered' | 'unanswered' | 'whatsapp' | 'internationalSim' | 'duration' | 'uniqueCalls' | 'uniqueAnswered';
   const [dashSortField, setDashSortField] = useState<DashSortField>('total');
@@ -148,9 +168,6 @@ export default function RecorderHubDashboard() {
       if (calls.length === 0) setLoading(true);
       const res = await fetch('/api/v1/calls?limit=1000', {
         cache: 'no-store',
-        headers: {
-          Authorization: 'Bearer mock_jwt_token',
-        },
       });
       if (res.ok) {
         const data = await res.json();
@@ -391,7 +408,7 @@ export default function RecorderHubDashboard() {
 
     const email = c.counselorEmail || c.email;
     const derivedName = email ? email.split('@')[0].replace(/[._]/g, ' ').replace(/\b\w/g, (l: string) => l.toUpperCase()) : null;
-    const rawAgentName = (c.agentName && c.agentName !== 'Sachin Negi' && c.agentName !== 'Counselor' && c.agentName !== 'Counselor Agent') ? c.agentName.replace(/\s+/g, ' ').trim() : null;
+    const rawAgentName = (c.agentName && c.agentName !== 'Counselor' && c.agentName !== 'Counselor Agent') ? c.agentName.replace(/\s+/g, ' ').trim() : null;
     const cleanDev = c.deviceId ? c.deviceId.replace(/^ANDROID-/, '').split('-')[0] : '';
     return rawAgentName || c.counselorName || derivedName || (cleanDev ? `Counselor (${cleanDev})` : 'Counselor Agent');
   };
@@ -803,16 +820,33 @@ export default function RecorderHubDashboard() {
       '12 am', '1 am', '2 am', '3 am', '4 am', '5 am', '6 am', '7 am', '8 am', '9 am', '10 am', '11 am',
       '12 pm', '1 pm', '2 pm', '3 pm', '4 pm', '5 pm', '6 pm', '7 pm', '8 pm', '9 pm', '10 pm', '11 pm'
     ];
+    const shortLabels = [
+      '12a', '1a', '2a', '3a', '4a', '5a', '6a', '7a', '8a', '9a', '10a', '11a',
+      '12p', '1p', '2p', '3p', '4p', '5p', '6p', '7p', '8p', '9p', '10p', '11p'
+    ];
+    const formatRange = (idx: number) => {
+      const h12 = idx % 12 === 0 ? 12 : idx % 12;
+      const suffix = idx < 12 ? 'AM' : 'PM';
+      return `${h12}:00 ${suffix} – ${h12}:59 ${suffix}`;
+    };
 
     if (summaryData?.hourlyDistribution && Array.isArray(summaryData.hourlyDistribution)) {
       return summaryData.hourlyDistribution.map((h: any) => ({
         hourIndex: h.hourIndex,
         label: labels[h.hourIndex] || `${h.hourIndex}`,
+        shortLabel: shortLabels[h.hourIndex] || `${h.hourIndex}`,
+        rangeLabel: formatRange(Number(h.hourIndex) || 0),
         count: h.count || 0,
       }));
     }
 
-    const hours = labels.map((label, idx) => ({ hourIndex: idx, label, count: 0 }));
+    const hours = labels.map((label, idx) => ({
+      hourIndex: idx,
+      label,
+      shortLabel: shortLabels[idx],
+      rangeLabel: formatRange(idx),
+      count: 0,
+    }));
 
     if (validCalls.length > 0) {
       const liveCounts = new Array(24).fill(0);
@@ -837,9 +871,14 @@ export default function RecorderHubDashboard() {
     return hours;
   }, [summaryData, validCalls]);
 
-  const maxHourlyCount = Math.max(...hourlyDistribution.map((h) => h.count), 1);
   const peakHour = React.useMemo(() => {
     return [...hourlyDistribution].sort((a, b) => b.count - a.count)[0];
+  }, [hourlyDistribution]);
+  const totalHourlyCalls = React.useMemo(() => {
+    return hourlyDistribution.reduce((sum, h) => sum + (h.count || 0), 0);
+  }, [hourlyDistribution]);
+  const activeHoursCount = React.useMemo(() => {
+    return hourlyDistribution.filter((h) => h.count > 0).length;
   }, [hourlyDistribution]);
 
   const formatReportDuration = (totalSec: number): string => {
@@ -1349,48 +1388,35 @@ export default function RecorderHubDashboard() {
         {/* Admin Live User Activity & Dashboard Sessions Widget */}
         {(isAdmin || isSuperAdmin) && (
           <section className="mb-10">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-3">
               <div>
-                <div className="flex items-center space-x-2.5">
-                  <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse" />
-                  <h2 className="text-xl font-bold text-slate-900 tracking-tight">
-                    Live Team Activity & Dashboard Sessions
-                  </h2>
-                  <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-200">
-                    Real-time Audit
-                  </span>
-                </div>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  Live feed showing which team members opened the dashboard, when, and their recent actions.
+                <h2 className="text-base font-semibold text-ink tracking-tight">
+                  Recent sessions
+                </h2>
+                <p className="text-xs text-ink-muted mt-0.5 tabular-nums">
+                  {dashboardOpensToday} opens today · {activeUsersCount} active users
                 </p>
               </div>
 
-              <div className="flex items-center space-x-3">
-                <span className="text-xs font-semibold px-2.5 py-1 bg-indigo-50 text-indigo-700 rounded-lg border border-indigo-200/80">
-                  {dashboardOpensToday} Dashboard Opens Today
-                </span>
-                <span className="text-xs font-semibold px-2.5 py-1 bg-emerald-50 text-emerald-700 rounded-lg border border-emerald-200/80">
-                  {activeUsersCount} Active Users Today
-                </span>
-                <Link
-                  href="/activity"
-                  className="inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-xl text-xs font-bold bg-slate-900 hover:bg-slate-800 text-white shadow-sm transition-all"
-                >
-                  <History className="w-3.5 h-3.5" />
-                  <span>View Full Activity Logs →</span>
-                </Link>
-              </div>
+              <Link
+                href="/activity"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-control text-xs font-medium bg-surface border border-line text-ink hover:bg-surface-muted transition-colors self-start sm:self-auto"
+              >
+                <History className="w-3.5 h-3.5 text-ink-muted" />
+                <span>View all activity</span>
+              </Link>
             </div>
 
-            <div className="bg-white rounded-2xl border border-slate-200/80 p-6 shadow-sm space-y-4">
+            <div className="bg-surface rounded-card border border-line overflow-hidden">
               {recentActivities.length === 0 ? (
-                <div className="py-6 text-center text-slate-400 space-y-2">
-                  <Radio className="w-5 h-5 text-emerald-500 animate-pulse mx-auto" />
-                  <p className="text-xs font-semibold text-slate-600">Session tracking active. Awaiting user logins and activity.</p>
-                  <p className="text-[11px] text-slate-400">When users open the dashboard or perform actions, their session cards will appear here.</p>
+                <div className="py-10 px-4 text-center">
+                  <p className="text-sm font-medium text-ink">No recent sessions</p>
+                  <p className="text-xs text-ink-muted mt-1">
+                    User logins and dashboard activity will appear here.
+                  </p>
                 </div>
               ) : (
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                <div className="divide-y divide-line">
                   {recentActivities.slice(0, 6).map((session) => {
                     const latestAct = session.latestActivity || (session.activities && session.activities[0]) || {};
                     const isExpanded = Boolean(expandedSessions[session._id || session.sessionId]);
@@ -1400,150 +1426,71 @@ export default function RecorderHubDashboard() {
                     const lastActiveDate = new Date(session.lastActiveAt || session.updatedAt);
                     const diffMins = Math.max(0, Math.floor((Date.now() - lastActiveDate.getTime()) / 60000));
                     const timeAgo = diffMins < 1 ? 'Just now' : diffMins < 60 ? `${diffMins}m ago` : `${Math.floor(diffMins / 60)}h ago`;
-
                     const isOnline = session.isOnline !== undefined ? session.isOnline : (diffMins < 15);
 
-                    const actAction = (latestAct.action || 'OPEN_DASHBOARD').toUpperCase();
-                    const isDashOpen = actAction.includes('OPEN_DASHBOARD');
-                    const isRec = actAction.includes('RECORDING');
-                    const isExp = actAction.includes('EXPORT');
-                    const isLogin = actAction.includes('LOGIN');
-
-                    const badgeClass = isDashOpen
-                      ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
-                      : isRec
-                      ? 'bg-amber-50 text-amber-700 border-amber-200'
-                      : isExp
-                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                      : isLogin
-                      ? 'bg-teal-50 text-teal-700 border-teal-200'
-                      : 'bg-slate-100 text-slate-700 border-slate-200';
-
-                    const ActionIcon = isDashOpen
-                      ? Monitor
-                      : isRec
-                      ? Headphones
-                      : isExp
-                      ? FileSpreadsheet
-                      : isLogin
-                      ? ShieldCheck
-                      : Clock;
-
                     return (
-                      <div
-                        key={session._id || session.sessionId}
-                        className="p-4 rounded-xl border border-slate-200/90 bg-slate-50/70 hover:bg-slate-50 hover:border-slate-300 transition-all flex flex-col justify-between space-y-3"
-                      >
-                        {/* Session Card Header: 1 User = 1 Card */}
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="flex items-center space-x-2.5 min-w-0">
-                            {/* Avatar with live status dot */}
-                            <div className="relative shrink-0">
-                              <div className="w-8 h-8 rounded-full bg-slate-200 text-slate-800 font-bold flex items-center justify-center text-xs">
-                                {(session.userName || session.userEmail).charAt(0).toUpperCase()}
-                              </div>
-                              <span
-                                className={`absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full border-2 border-white ${
-                                  isOnline ? 'bg-emerald-500 animate-pulse' : 'bg-slate-400'
-                                }`}
-                                title={isOnline ? 'Active right now' : 'Idle / Offline'}
-                              />
+                      <div key={session._id || session.sessionId} className="px-4 py-3.5 hover:bg-surface-muted/50 transition-colors">
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                          <div className="flex items-center gap-3 min-w-0">
+                            <div className="w-8 h-8 rounded-full bg-surface-muted border border-line text-ink font-medium flex items-center justify-center text-xs shrink-0">
+                              {(session.userName || session.userEmail).charAt(0).toUpperCase()}
                             </div>
-
                             <div className="min-w-0">
-                              <span className="text-xs font-bold text-slate-900 truncate block">
-                                {session.userName || session.userEmail.split('@')[0]}
-                              </span>
-                              <span className="text-[10px] text-slate-400 font-mono truncate block">
-                                {session.userEmail}
-                              </span>
+                              <div className="flex items-center gap-2">
+                                <span className="text-sm font-medium text-ink truncate">
+                                  {session.userName || session.userEmail.split('@')[0]}
+                                </span>
+                                {isOnline ? (
+                                  <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium bg-status-successBg text-status-successText border border-status-successBorder">
+                                    Online
+                                  </span>
+                                ) : (
+                                  <span className="text-xs text-ink-subtle tabular-nums">{timeAgo}</span>
+                                )}
+                              </div>
+                              <p className="text-xs text-ink-muted truncate">
+                                {latestAct.description || 'Active on dashboard'}
+                              </p>
                             </div>
                           </div>
 
-                          <div className="text-right shrink-0">
-                            <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
-                              isOnline
-                                ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                                : 'bg-slate-100 text-slate-600 border-slate-200'
-                            }`}>
-                              {isOnline ? 'Online Now' : timeAgo}
+                          <div className="flex items-center justify-between sm:justify-end gap-4 text-xs text-ink-muted tabular-nums shrink-0 pl-11 sm:pl-0">
+                            <span className="hidden md:inline truncate max-w-[180px]">
+                              {session.device || 'Desktop'}
                             </span>
-                            <span className="block text-[10px] text-slate-400 mt-0.5">
-                              {session.totalActions || sessionActs.length} {sessionActs.length === 1 ? 'action' : 'actions'}
+                            <span>
+                              {startedDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} · {session.durationMinutes || 1}m
                             </span>
-                          </div>
-                        </div>
-
-                        {/* Session Meta */}
-                        <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-slate-500 bg-white/80 p-2 rounded-lg border border-slate-200/60 font-mono">
-                          <span>
-                            Started: {startedDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                          </span>
-                          <span>•</span>
-                          <span>Active for {session.durationMinutes || 1}m</span>
-                          <span>•</span>
-                          <span className="truncate max-w-[120px] font-sans">
-                            {session.device || 'Desktop'}
-                          </span>
-                        </div>
-
-                        {/* Latest Action In Session */}
-                        <div className="space-y-1">
-                          <div className="flex items-center space-x-1.5">
-                            <span className={`inline-flex items-center space-x-1 text-[10px] font-bold px-2 py-0.5 rounded-md border ${badgeClass}`}>
-                              <ActionIcon className="w-3 h-3" />
-                              <span>{latestAct.action || 'OPEN_DASHBOARD'}</span>
-                            </span>
-                            <span className="text-[10px] font-mono text-slate-400 truncate">
-                              {latestAct.path || session.currentPath || '/dashboard'}
-                            </span>
-                          </div>
-                          <p className="text-xs font-semibold text-slate-800 line-clamp-1">
-                            {latestAct.description || 'Active on dashboard'}
-                          </p>
-                        </div>
-
-                        {/* Expandable Activity List for this Session */}
-                        {sessionActs.length > 1 && (
-                          <div className="pt-1 border-t border-slate-200/60 space-y-2">
-                            <button
-                              onClick={() => {
-                                const sid = session._id || session.sessionId;
-                                setExpandedSessions((prev) => ({ ...prev, [sid]: !prev[sid] }));
-                              }}
-                              className="text-[11px] font-bold text-slate-600 hover:text-slate-900 flex items-center justify-between w-full cursor-pointer py-0.5"
-                            >
-                              <span>
-                                {isExpanded ? 'Hide session history' : `View all ${sessionActs.length} actions in this session`}
-                              </span>
-                              <ChevronDown className={`w-3.5 h-3.5 transition-transform duration-200 ${isExpanded ? 'rotate-180' : ''}`} />
-                            </button>
-
-                            {isExpanded && (
-                              <div className="space-y-1.5 max-h-40 overflow-y-auto pr-1 animate-in fade-in">
-                                {sessionActs.map((act: any, actIdx: number) => {
-                                  const actTime = new Date(act.timestamp || Date.now());
-                                  return (
-                                    <div
-                                      key={act._id || actIdx}
-                                      className="flex items-start justify-between text-[10px] p-1.5 rounded bg-white border border-slate-100"
-                                    >
-                                      <div className="min-w-0 pr-2">
-                                        <span className="font-bold text-slate-800 block truncate">
-                                          {act.description || act.action}
-                                        </span>
-                                        <span className="font-mono text-slate-400 text-[9px]">
-                                          {act.path || '/dashboard'}
-                                        </span>
-                                      </div>
-                                      <span className="text-slate-400 font-mono shrink-0">
-                                        {actTime.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                                      </span>
-                                    </div>
-                                  );
-                                })}
-                              </div>
+                            {sessionActs.length > 1 && (
+                              <button
+                                onClick={() => {
+                                  const sid = session._id || session.sessionId;
+                                  setExpandedSessions((prev) => ({ ...prev, [sid]: !prev[sid] }));
+                                }}
+                                className="inline-flex items-center gap-1 text-xs font-medium text-accent hover:text-accent-hover cursor-pointer"
+                              >
+                                <span>{sessionActs.length}</span>
+                                <ChevronDown className={`w-3.5 h-3.5 transition-transform duration-150 ${isExpanded ? 'rotate-180' : ''}`} />
+                              </button>
                             )}
+                          </div>
+                        </div>
+
+                        {isExpanded && sessionActs.length > 1 && (
+                          <div className="mt-3 ml-11 pl-3 border-l border-line space-y-1.5 max-h-40 overflow-y-auto">
+                            {sessionActs.map((act: any, actIdx: number) => {
+                              const actTime = new Date(act.timestamp || Date.now());
+                              return (
+                                <div key={act._id || actIdx} className="flex items-center justify-between text-xs py-0.5">
+                                  <span className="text-ink-muted truncate pr-3">
+                                    {act.description || act.action}
+                                  </span>
+                                  <span className="text-ink-subtle tabular-nums shrink-0">
+                                    {actTime.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                                  </span>
+                                </div>
+                              );
+                            })}
                           </div>
                         )}
                       </div>
@@ -1558,96 +1505,240 @@ export default function RecorderHubDashboard() {
         {/* Section 2: Analytics & Productivity */}
         <section className="mb-10">
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-            {/* Most active hour by calls Card (Exact layout & styling from user screenshot) */}
-            <div className="lg:col-span-2 bg-white rounded-2xl border border-slate-200/80 p-8 shadow-sm flex flex-col justify-between">
-              <div className="flex items-center justify-between pb-4 mb-4 border-b border-slate-100">
-                <div>
-                  <h3 className="text-lg font-bold text-slate-900 tracking-tight">Most active hour by calls</h3>
-                  <p className="text-xs text-slate-500 mt-0.5">24-hour call volume distribution</p>
+            {/* Most active hour by calls (Vertical Responsive Bar Chart) */}
+            <div className="lg:col-span-2 bg-surface rounded-card border border-line p-6 flex flex-col justify-between relative overflow-hidden">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 mb-4 border-b border-line">
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-control bg-accent text-white flex items-center justify-center shrink-0">
+                    <PhoneCall className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h3 className="text-base font-semibold text-ink tracking-tight">Most active hour by calls</h3>
+                    <p className="text-xs text-ink-muted mt-0.5">24-hour vertical call volume distribution</p>
+                  </div>
                 </div>
                 {peakHour && peakHour.count > 0 && (
-                  <span className="text-xs font-semibold text-indigo-700 bg-indigo-50 border border-indigo-100 px-3 py-1 rounded-full flex items-center space-x-1">
-                    <span>🔥 Peak: <strong className="font-extrabold">{peakHour.label}</strong> ({peakHour.count} calls)</span>
+                  <span className="text-xs font-medium text-accent bg-accent-soft border border-accent-border px-3.5 py-1.5 rounded-full self-start sm:self-auto tabular-nums">
+                    Peak: <strong className="font-semibold">{peakHour.label}</strong> ({peakHour.count} {peakHour.count === 1 ? 'call' : 'calls'})
                   </span>
                 )}
               </div>
 
-              {/* Scrollable 24-Hour Breakdown List */}
-              <div className="overflow-y-auto max-h-[380px] pr-4 space-y-3.5 custom-scrollbar">
-                {hourlyDistribution.map((item) => {
-                  const percentage = (item.count / maxHourlyCount) * 100;
-                  return (
-                    <div key={item.hourIndex} className="flex items-center space-x-4 text-xs group">
-                      <span className="w-16 text-right font-medium text-slate-600 select-none">
-                        {item.label}
-                      </span>
-                      <div className="flex-1 flex items-center h-6 relative">
-                        {item.count > 0 ? (
-                          <div className="flex items-center space-x-2 w-full">
-                            <div
-                              style={{ width: `${Math.max(percentage, 4)}%` }}
-                              className="h-5 bg-[#7c75db] hover:bg-[#6b64cb] rounded transition-all duration-300 flex items-center justify-end px-2 shadow-xs"
-                            >
-                              {percentage > 12 && (
-                                <span className="text-[11px] font-bold text-white font-mono">{item.count}</span>
-                              )}
+              <div className="relative w-full h-[260px] sm:h-[310px] lg:h-[340px] min-w-0">
+                {!chartMounted ? (
+                  <div className="w-full h-full rounded-control bg-surface-muted/60 animate-pulse flex items-center justify-center text-xs text-ink-subtle">
+                    Loading hourly analytics...
+                  </div>
+                ) : (
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart
+                      data={hourlyDistribution}
+                      margin={{ top: 14, right: 8, left: -14, bottom: 4 }}
+                      barCategoryGap="24%"
+                    >
+                      <defs>
+                        <linearGradient id="hourlyPeakBar" x1="0" y1="0" x2="0" y2="1">
+                          <stop offset="0%" stopColor="#0F766E" stopOpacity={1} />
+                          <stop offset="100%" stopColor="#115E59" stopOpacity={0.92} />
+                        </linearGradient>
+                        <linearGradient id="hourlyNormalBar" x1="0" y1="0" x2="0" y2="1">
+                          <stop offset="0%" stopColor="#14B8A6" stopOpacity={0.85} />
+                          <stop offset="100%" stopColor="#0D9488" stopOpacity={0.68} />
+                        </linearGradient>
+                      </defs>
+                      <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E8E6E1" />
+                      <XAxis
+                        dataKey="shortLabel"
+                        axisLine={{ stroke: '#E8E6E1' }}
+                        tickLine={false}
+                        tick={{ fill: '#78716C', fontSize: 11, fontWeight: 500 }}
+                        minTickGap={4}
+                        dy={6}
+                      />
+                      <YAxis
+                        allowDecimals={false}
+                        axisLine={false}
+                        tickLine={false}
+                        tick={{ fill: '#78716C', fontSize: 11 }}
+                        width={40}
+                      />
+                      <Tooltip
+                        cursor={{ fill: '#F0FDFA', radius: 6 }}
+                        content={({ active, payload }) => {
+                          if (!active || !payload || !payload.length) return null;
+                          const item = payload[0].payload;
+                          const isPeak = peakHour && peakHour.count > 0 && item.hourIndex === peakHour.hourIndex;
+                          const sharePct = totalHourlyCalls > 0
+                            ? Math.round((item.count / totalHourlyCalls) * 100)
+                            : 0;
+                          return (
+                            <div className="bg-surface border border-line rounded-control shadow-md px-3.5 py-2.5 text-xs space-y-1">
+                              <div className="flex items-center justify-between gap-3">
+                                <span className="font-semibold text-ink tabular-nums">{item.rangeLabel}</span>
+                                {isPeak && (
+                                  <span className="px-1.5 py-0.5 rounded bg-accent-soft text-accent border border-accent-border text-[10px] font-semibold">
+                                    Peak
+                                  </span>
+                                )}
+                              </div>
+                              <div className="flex items-center gap-2 text-ink-muted tabular-nums">
+                                <span className="w-2 h-2 rounded-full bg-accent inline-block" />
+                                <span>
+                                  <strong className="text-ink font-semibold">{item.count}</strong>{' '}
+                                  {item.count === 1 ? 'call' : 'calls'}
+                                  {totalHourlyCalls > 0 ? ` (${sharePct}%)` : ''}
+                                </span>
+                              </div>
                             </div>
-                            {percentage <= 12 && (
-                              <span className="text-[11px] font-bold text-slate-700 font-mono">{item.count}</span>
-                            )}
-                          </div>
-                        ) : null}
-                      </div>
-                    </div>
-                  );
-                })}
+                          );
+                        }}
+                      />
+                      <Bar dataKey="count" radius={[6, 6, 0, 0]} maxBarSize={24}>
+                        {hourlyDistribution.map((entry) => {
+                          const isPeak = Boolean(peakHour && peakHour.count > 0 && entry.hourIndex === peakHour.hourIndex);
+                          return (
+                            <Cell
+                              key={`hour-${entry.hourIndex}`}
+                              fill={isPeak ? 'url(#hourlyPeakBar)' : 'url(#hourlyNormalBar)'}
+                            />
+                          );
+                        })}
+                      </Bar>
+                    </BarChart>
+                  </ResponsiveContainer>
+                )}
+
+                {chartMounted && totalHourlyCalls === 0 && (
+                  <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+                    <span className="text-xs font-medium text-ink-muted bg-surface/90 border border-line px-3.5 py-1.5 rounded-full">
+                      No call activity recorded in this period
+                    </span>
+                  </div>
+                )}
+              </div>
+
+              {/* Chart Footer Metrics & Legend */}
+              <div className="mt-4 pt-3.5 border-t border-line flex flex-wrap items-center justify-between gap-3 text-xs text-ink-muted">
+                <div className="flex flex-wrap items-center gap-4 tabular-nums">
+                  <span>
+                    Total calls: <strong className="text-ink font-semibold">{totalHourlyCalls.toLocaleString()}</strong>
+                  </span>
+                  <span>
+                    Active hours: <strong className="text-ink font-semibold">{activeHoursCount} / 24</strong>
+                  </span>
+                  {peakHour && peakHour.count > 0 && (
+                    <span>
+                      Peak window: <strong className="text-ink font-semibold">{peakHour.rangeLabel}</strong>
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center gap-4 text-[11px]">
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="w-2.5 h-2.5 rounded-sm bg-[#0F766E] inline-block" />
+                    Peak hour
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="w-2.5 h-2.5 rounded-sm bg-[#14B8A6]/80 inline-block" />
+                    Call volume
+                  </span>
+                </div>
               </div>
             </div>
 
-            {/* Productivity Card */}
-            <div className="bg-white rounded-2xl border border-slate-200/80 p-8 shadow-sm flex flex-col justify-between">
+            {/* Improve your productivity */}
+            <div className="bg-surface rounded-card border border-line p-6 flex flex-col justify-between">
               <div>
-                <h3 className="text-lg font-bold text-slate-900 tracking-tight mb-6">Improve your productivity</h3>
-                <div className="space-y-6">
+                <div className="flex items-center justify-between gap-3 pb-4 mb-4 border-b border-line">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-10 h-10 rounded-control bg-accent-soft border border-accent-border flex items-center justify-center text-accent shrink-0">
+                      <BarChart3 className="w-5 h-5" />
+                    </div>
+                    <div className="min-w-0">
+                      <h3 className="text-base font-semibold text-ink tracking-tight truncate">Improve your productivity</h3>
+                      <p className="text-xs text-ink-muted mt-0.5 truncate">Track and optimize your call performance</p>
+                    </div>
+                  </div>
+                  <Link
+                    href="/calls"
+                    aria-label="View calls"
+                    className="w-8 h-8 rounded-full border border-line bg-surface hover:bg-surface-muted flex items-center justify-center text-ink-muted hover:text-ink transition-colors shrink-0"
+                  >
+                    <ChevronRight className="w-4 h-4" />
+                  </Link>
+                </div>
+
+                <div className="space-y-3">
                   {/* Answered Calls */}
-                  <div className="p-4 bg-slate-50 rounded-xl border border-slate-100">
-                    <span className="block text-4xl font-black text-slate-900 tracking-tight leading-none">
-                      {answeredCount.toLocaleString()}
-                    </span>
-                    <span className="block text-sm font-semibold text-slate-700 mt-2">Answered calls</span>
+                  <div className="p-3.5 bg-surface-muted/70 rounded-card border border-line flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-3.5 min-w-0">
+                      <div className="w-10 h-10 rounded-full bg-accent-soft border border-accent-border flex items-center justify-center text-accent shrink-0">
+                        <PhoneCall className="w-4 h-4" />
+                      </div>
+                      <div className="min-w-0">
+                        <span className="block text-2xl font-semibold text-ink tracking-tight leading-none tabular-nums">
+                          {answeredCount.toLocaleString()}
+                        </span>
+                        <span className="block text-xs font-medium text-ink-muted mt-1.5">Answered calls</span>
+                      </div>
+                    </div>
                   </div>
 
-                  {/* International outbound cellular calls */}
-                  <div className="p-4 bg-sky-50 rounded-xl border border-sky-100">
-                    <span className="block text-4xl font-black text-sky-900 tracking-tight leading-none">
-                      {internationalSimCount.toLocaleString()}
-                    </span>
-                    <span className="block text-sm font-semibold text-slate-700 mt-2">International SIM calls</span>
-                    <p className="text-xs text-slate-500 mt-1">Outgoing to non-Indian numbers; excludes WhatsApp.</p>
+                  {/* International SIM calls */}
+                  <div className="p-3.5 bg-surface-muted/70 rounded-card border border-line flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-3.5 min-w-0">
+                      <div className="w-10 h-10 rounded-full bg-surface border border-line flex items-center justify-center text-ink-muted shrink-0">
+                        <Globe className="w-4 h-4" />
+                      </div>
+                      <div className="min-w-0">
+                        <span className="block text-2xl font-semibold text-ink tracking-tight leading-none tabular-nums">
+                          {internationalSimCount.toLocaleString()}
+                        </span>
+                        <span className="block text-xs font-medium text-ink-muted mt-1.5">International SIM calls</span>
+                        <p className="text-[11px] text-ink-subtle mt-0.5 leading-snug">Outgoing to non-Indian numbers; excludes WhatsApp.</p>
+                      </div>
+                    </div>
                   </div>
 
                   {/* Average Call Duration */}
-                  <div className="p-4 bg-slate-50 rounded-xl border border-slate-100">
-                    <span className="block text-4xl font-black text-slate-900 tracking-tight leading-none">
-                      {avgDurationStr}
-                    </span>
-                    <span className="block text-sm font-semibold text-slate-700 mt-2">Average call duration</span>
+                  <div className="p-3.5 bg-status-successBg/60 rounded-card border border-status-successBorder/80 flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-3.5 min-w-0">
+                      <div className="w-10 h-10 rounded-full bg-surface border border-status-successBorder flex items-center justify-center text-status-successText shrink-0">
+                        <Clock className="w-4 h-4" />
+                      </div>
+                      <div className="min-w-0">
+                        <span className="block text-2xl font-semibold text-ink tracking-tight leading-none tabular-nums">
+                          {avgDurationStr}
+                        </span>
+                        <span className="block text-xs font-medium text-ink-muted mt-1.5">Average call duration</span>
+                      </div>
+                    </div>
                   </div>
 
                   {/* Total Talk Duration */}
-                  <div className="p-4 bg-slate-50 rounded-xl border border-slate-100">
-                    <span className="block text-4xl font-black text-slate-900 tracking-tight leading-none">
-                      {totalTalkStr}
-                    </span>
-                    <span className="block text-sm font-semibold text-slate-700 mt-2">Total talk duration ({totalCallsCount} calls)</span>
-                    <div className="mt-3 pt-3 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs font-semibold">
-                      <div className="flex items-center space-x-1.5 text-sky-700 bg-sky-50 px-2 py-1 rounded-lg border border-sky-100">
-                        <PhoneOutgoing className="w-3.5 h-3.5" />
-                        <span>Out: <strong className="text-sky-900">{outboundTalkStr}</strong> ({outboundCount})</span>
+                  <div className="p-3.5 bg-surface-muted/70 rounded-card border border-line">
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="flex items-center gap-3.5 min-w-0">
+                        <div className="w-10 h-10 rounded-full bg-accent text-white flex items-center justify-center shrink-0">
+                          <Timer className="w-4 h-4" />
+                        </div>
+                        <div className="min-w-0">
+                          <span className="block text-2xl font-semibold text-ink tracking-tight leading-none tabular-nums">
+                            {totalTalkStr}
+                          </span>
+                          <span className="block text-xs font-medium text-ink-muted mt-1.5 tabular-nums">
+                            Total talk duration ({totalCallsCount} calls)
+                          </span>
+                        </div>
                       </div>
-                      <div className="flex items-center space-x-1.5 text-emerald-700 bg-emerald-50 px-2 py-1 rounded-lg border border-emerald-100">
-                        <PhoneIncoming className="w-3.5 h-3.5" />
-                        <span>In: <strong className="text-emerald-900">{inboundTalkStr}</strong> ({inboundCount})</span>
+                    </div>
+                    <div className="mt-3 pt-2.5 border-t border-line flex flex-wrap items-center justify-between gap-2 text-xs tabular-nums">
+                      <div className="inline-flex items-center gap-1.5 text-ink-muted bg-surface px-2.5 py-1 rounded-full border border-line">
+                        <PhoneOutgoing className="w-3 h-3 text-accent" />
+                        <span>Out: <strong className="text-ink font-medium">{outboundTalkStr}</strong> ({outboundCount})</span>
+                      </div>
+                      <div className="inline-flex items-center gap-1.5 text-ink-muted bg-status-successBg px-2.5 py-1 rounded-full border border-status-successBorder">
+                        <PhoneIncoming className="w-3 h-3 text-status-successText" />
+                        <span>In: <strong className="text-ink font-medium">{inboundTalkStr}</strong> ({inboundCount})</span>
                       </div>
                     </div>
                   </div>

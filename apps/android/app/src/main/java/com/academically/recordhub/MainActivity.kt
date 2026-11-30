@@ -7,6 +7,14 @@ import android.os.Bundle
 import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.runtime.*
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.ExistingWorkPolicy
@@ -175,7 +183,22 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                when (currentStep) {
+                AnimatedContent(
+                    targetState = currentStep,
+                    transitionSpec = {
+                        val forward = targetState > initialState
+                        (fadeIn(tween(240, easing = FastOutSlowInEasing)) +
+                            slideInHorizontally(tween(240, easing = FastOutSlowInEasing)) { width ->
+                                if (forward) width / 8 else -width / 8
+                            }) togetherWith
+                        (fadeOut(tween(160, easing = FastOutSlowInEasing)) +
+                            slideOutHorizontally(tween(180, easing = FastOutSlowInEasing)) { width ->
+                                if (forward) -width / 8 else width / 8
+                            })
+                    },
+                    label = "rootStepTransition"
+                ) { step ->
+                when (step) {
                     0 -> OnboardingScreen(onProceedToPermissions = { 
                         AppLogManager.log("INFO", "UI_Action", "User tapped 'Get Started' on Onboarding Screen.")
                         currentStep = 1 
@@ -250,6 +273,7 @@ class MainActivity : ComponentActivity() {
                             currentStep = 0
                         }
                     )
+                }
                 }
 
                 // In-App OTA Update Dialog

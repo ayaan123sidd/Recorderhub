@@ -2,10 +2,16 @@
 
 import React, { useState, useEffect, useMemo } from 'react';
 import { Navigation, useUserRole } from '@/components/Navigation';
-import { Smartphone, CheckCircle2, AlertTriangle, BatteryCharging, RefreshCw, FolderCheck, HardDrive, Clock, Search, ShieldAlert, ShieldCheck } from 'lucide-react';
+import { UserProfileMenu } from '@/components/UserProfileMenu';
+import { PageHeader } from '@/components/ui/PageHeader';
+import { AppCard } from '@/components/ui/AppCard';
+import { AppButton } from '@/components/ui/AppButton';
+import { AppInput } from '@/components/ui/AppInput';
+import { StatusBadge } from '@/components/ui/StatusBadge';
+import { Smartphone, CheckCircle2, AlertTriangle, RefreshCw, FolderCheck, Search } from 'lucide-react';
 
 export default function DeviceHealthPage() {
-  const { role: userRole, isAdmin, isSuperAdmin, isAuthenticated } = useUserRole();
+  useUserRole();
   const [devices, setDevices] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
@@ -14,9 +20,7 @@ export default function DeviceHealthPage() {
     try {
       setLoading(true);
       const res = await fetch('/api/v1/devices', {
-        headers: {
-          Authorization: 'Bearer mock_jwt_token',
-        },
+        cache: 'no-store',
       });
       if (res.ok) {
         const data = await res.json();
@@ -41,19 +45,19 @@ export default function DeviceHealthPage() {
   }, []);
 
   const getDeviceInactivityInfo = (lastSyncVal: any) => {
-    if (!lastSyncVal) return { isInactive: true, text: 'Never synced', color: 'text-red-400', level: 'RED' };
+    if (!lastSyncVal) return { isInactive: true, text: 'Never synced', level: 'RED' as const };
     const dateMs = new Date(lastSyncVal).getTime();
-    if (isNaN(dateMs)) return { isInactive: true, text: 'Unknown', color: 'text-slate-400', level: 'GRAY' };
+    if (isNaN(dateMs)) return { isInactive: true, text: 'Unknown', level: 'GRAY' as const };
 
     const diffMin = Math.floor((Date.now() - dateMs) / (1000 * 60));
     if (diffMin < 20) {
-      return { isInactive: false, text: diffMin <= 1 ? 'Just now' : `${diffMin}m ago`, color: 'text-emerald-400', level: 'GREEN' };
+      return { isInactive: false, text: diffMin <= 1 ? 'Just now' : `${diffMin}m ago`, level: 'GREEN' as const };
     }
     if (diffMin < 120) {
-      return { isInactive: false, text: `${diffMin}m ago`, color: 'text-amber-400', level: 'YELLOW' };
+      return { isInactive: false, text: `${diffMin}m ago`, level: 'YELLOW' as const };
     }
     const diffHours = Math.floor(diffMin / 60);
-    return { isInactive: true, text: `${diffHours}h ${diffMin % 60}m ago (Delayed)`, color: 'text-rose-400', level: 'RED' };
+    return { isInactive: true, text: `${diffHours}h ${diffMin % 60}m ago (Delayed)`, level: 'RED' as const };
   };
 
   const totalDevices = devices.length;
@@ -61,7 +65,6 @@ export default function DeviceHealthPage() {
   const healthyDevices = devices.filter((d) => !getDeviceInactivityInfo(d.lastSyncTimestamp || d.lastSync).isInactive).length;
   const safCount = devices.filter((d) => d.safDirectoryAuthorized !== false && d.safAuthorized !== false).length;
   const safPercentage = totalDevices > 0 ? Math.round((safCount / totalDevices) * 100) : 0;
-  const warningsCount = devices.filter((d) => d.batteryOptimizationDisabled === false || d.status === 'WARNING').length;
 
   const filteredDevices = useMemo(() => {
     return devices.filter((dev) => {
@@ -73,100 +76,104 @@ export default function DeviceHealthPage() {
   }, [devices, searchQuery]);
 
   return (
-    <div className="flex min-h-screen bg-navy-950 text-slate-100 font-sans">
+    <div className="flex min-h-screen bg-canvas text-ink font-sans">
       <Navigation />
 
-      <main className="flex-1 p-8 space-y-6 overflow-y-auto">
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-          <div>
-            <h1 className="text-2xl font-bold text-white tracking-tight">Device Health & Inactivity Diagnostics</h1>
-            <p className="text-sm text-slate-400">Monitor counselors&apos; mobile devices, sync latency, and background battery optimization</p>
-          </div>
-
-          <button
-            onClick={fetchDevices}
-            className="flex items-center space-x-1.5 self-start sm:self-auto bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs font-semibold text-slate-200 px-3.5 py-2 rounded-xl transition-all shadow-sm cursor-pointer"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-            <span>Refresh Diagnostics</span>
-          </button>
-        </div>
+      <main className="flex-1 min-w-0 p-4 sm:p-8 pt-20 md:pt-8 space-y-6 overflow-y-auto">
+        <PageHeader
+          title="Device Health & Diagnostics"
+          subtitle="Monitor counselors' mobile devices, sync latency, and background battery optimization."
+          actions={
+            <>
+              <AppButton variant="secondary" size="md" onClick={fetchDevices}>
+                <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin text-accent' : 'text-ink-muted'}`} />
+                <span>Refresh diagnostics</span>
+              </AppButton>
+              <UserProfileMenu />
+            </>
+          }
+        />
 
         {/* Diagnostics Summary Cards */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
-          <div className="glass-panel p-5 space-y-2 border border-slate-800 rounded-2xl bg-slate-900/60">
-            <div className="flex items-center justify-between text-slate-400">
-              <span className="text-xs font-semibold uppercase tracking-wider">Total Mobile Fleet</span>
-              <Smartphone className="w-4 h-4 text-brand-400" />
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <AppCard className="space-y-1.5">
+            <div className="flex items-center justify-between text-ink-muted">
+              <span className="text-xs font-medium uppercase tracking-wider">Total Mobile Fleet</span>
+              <Smartphone className="w-4 h-4 text-accent" />
             </div>
-            <p className="text-3xl font-bold text-white">{totalDevices} Devices</p>
-            <p className="text-xs text-slate-400">Registered Counselor Phones</p>
-          </div>
+            <p className="text-2xl font-semibold text-ink tabular-nums">{totalDevices} Devices</p>
+            <p className="text-xs text-ink-muted">Registered counselor phones</p>
+          </AppCard>
 
-          <div className="glass-panel p-5 space-y-2 border border-slate-800 rounded-2xl bg-slate-900/60">
-            <div className="flex items-center justify-between text-slate-400">
-              <span className="text-xs font-semibold uppercase tracking-wider">Active & Syncing</span>
-              <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+          <AppCard className="space-y-1.5">
+            <div className="flex items-center justify-between text-ink-muted">
+              <span className="text-xs font-medium uppercase tracking-wider">Active &amp; Syncing</span>
+              <CheckCircle2 className="w-4 h-4 text-status-successText" />
             </div>
-            <p className="text-3xl font-bold text-emerald-400">{healthyDevices} / {totalDevices}</p>
-            <p className="text-xs text-emerald-400/80 font-medium">Synced within last 2 hours</p>
-          </div>
+            <p className="text-2xl font-semibold text-status-successText tabular-nums">
+              {healthyDevices} / {totalDevices}
+            </p>
+            <p className="text-xs text-ink-muted">Synced within last 2 hours</p>
+          </AppCard>
 
-          <div className="glass-panel p-5 space-y-2 border border-slate-800 rounded-2xl bg-slate-900/60">
-            <div className="flex items-center justify-between text-slate-400">
-              <span className="text-xs font-semibold uppercase tracking-wider">Inactivity Alert (&gt; 2h)</span>
-              <AlertTriangle className="w-4 h-4 text-rose-400" />
+          <AppCard className="space-y-1.5">
+            <div className="flex items-center justify-between text-ink-muted">
+              <span className="text-xs font-medium uppercase tracking-wider">Inactivity Alert (&gt; 2h)</span>
+              <AlertTriangle className="w-4 h-4 text-status-errorText" />
             </div>
-            <p className="text-3xl font-bold text-rose-400">{inactiveCount} Inactive</p>
-            <p className="text-xs text-rose-400/80">Phones with delayed syncs</p>
-          </div>
+            <p className="text-2xl font-semibold text-status-errorText tabular-nums">{inactiveCount} Inactive</p>
+            <p className="text-xs text-ink-muted">Phones with delayed syncs</p>
+          </AppCard>
 
-          <div className="glass-panel p-5 space-y-2 border border-slate-800 rounded-2xl bg-slate-900/60">
-            <div className="flex items-center justify-between text-slate-400">
-              <span className="text-xs font-semibold uppercase tracking-wider">SAF Call Folder Granted</span>
-              <FolderCheck className="w-4 h-4 text-teal-400" />
+          <AppCard className="space-y-1.5">
+            <div className="flex items-center justify-between text-ink-muted">
+              <span className="text-xs font-medium uppercase tracking-wider">SAF Call Folder</span>
+              <FolderCheck className="w-4 h-4 text-accent" />
             </div>
-            <p className="text-3xl font-bold text-teal-400">{safPercentage}%</p>
-            <p className="text-xs text-slate-400">Call folder authorization</p>
-          </div>
+            <p className="text-2xl font-semibold text-accent tabular-nums">{safPercentage}%</p>
+            <p className="text-xs text-ink-muted">Call folder authorization</p>
+          </AppCard>
         </div>
 
         {/* Devices Diagnostic Table */}
-        <div className="glass-panel overflow-hidden p-6 space-y-4 border border-slate-800 rounded-2xl bg-slate-900/60">
-          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-            <h3 className="text-base font-bold text-white">Counselor Android Device Fleet</h3>
+        <AppCard padded={false} className="overflow-hidden">
+          <div className="p-5 border-b border-line flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+            <div>
+              <h2 className="text-base font-semibold text-ink">Counselor Android Device Fleet</h2>
+              <p className="text-xs text-ink-muted mt-0.5 tabular-nums">
+                Showing {filteredDevices.length} of {totalDevices} devices
+              </p>
+            </div>
 
-            {/* Search Box */}
-            <div className="relative w-full max-w-xs">
-              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5" />
-              <input
+            <div className="w-full sm:max-w-xs">
+              <AppInput
                 type="text"
                 placeholder="Search counselor or model..."
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                className="w-full bg-slate-950 border border-slate-800 rounded-xl pl-9 pr-3 py-1.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-brand-500"
+                icon={<Search className="w-4 h-4" />}
               />
             </div>
           </div>
 
           <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs text-slate-300">
-              <thead className="bg-slate-950/80 text-slate-400 uppercase font-semibold text-[11px] border-b border-slate-800">
+            <table className="w-full text-left text-xs text-ink">
+              <thead className="bg-surface-muted text-ink-muted uppercase font-medium text-[11px] border-b border-line">
                 <tr>
-                  <th className="p-4">Counselor</th>
-                  <th className="p-4">Device Model</th>
-                  <th className="p-4">Android OS</th>
-                  <th className="p-4">App Version</th>
-                  <th className="p-4">Battery Saver Status</th>
-                  <th className="p-4">SAF Call Folder</th>
-                  <th className="p-4">Last Sync / Activity</th>
-                  <th className="p-4">Status</th>
+                  <th className="px-4 py-3">Counselor</th>
+                  <th className="px-4 py-3">Device Model</th>
+                  <th className="px-4 py-3">Android OS</th>
+                  <th className="px-4 py-3">App Version</th>
+                  <th className="px-4 py-3">Battery Saver</th>
+                  <th className="px-4 py-3">SAF Call Folder</th>
+                  <th className="px-4 py-3">Last Sync</th>
+                  <th className="px-4 py-3">Status</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-800/60">
+              <tbody className="divide-y divide-line">
                 {filteredDevices.length === 0 ? (
                   <tr>
-                    <td colSpan={8} className="p-8 text-center text-slate-500">
+                    <td colSpan={8} className="p-10 text-center text-ink-muted text-sm">
                       {loading ? 'Loading devices...' : 'No connected Android devices matching search.'}
                     </td>
                   </tr>
@@ -176,49 +183,59 @@ export default function DeviceHealthPage() {
                     const isSafOk = dev.safDirectoryAuthorized !== false && dev.safAuthorized !== false;
 
                     return (
-                      <tr key={dev.id || dev._id || dev.deviceId} className="hover:bg-slate-800/40 transition-colors">
-                        <td className="p-4 font-semibold text-white">
-                          <div>
-                            <p>{dev.agentName || dev.counselorEmail || 'Counselor Agent'}</p>
-                            {dev.counselorEmail && <p className="text-[10px] text-slate-500 font-mono">{dev.counselorEmail}</p>}
-                          </div>
+                      <tr key={dev.id || dev._id || dev.deviceId} className="hover:bg-surface-muted/50 transition-colors">
+                        <td className="px-4 py-3.5 font-medium text-ink">
+                          <p>{dev.agentName || dev.counselorEmail || 'Counselor Agent'}</p>
+                          {dev.counselorEmail && (
+                            <p className="text-[11px] text-ink-muted font-mono">{dev.counselorEmail}</p>
+                          )}
                         </td>
-                        <td className="p-4 font-medium text-slate-200">{dev.deviceModel || dev.deviceId || 'Android Phone'}</td>
-                        <td className="p-4 text-slate-400">{dev.androidVersion || 'Android 14'}</td>
-                        <td className="p-4 font-mono text-slate-300">{dev.appVersion || 'v1.0.4'}</td>
-                        <td className="p-4">
+                        <td className="px-4 py-3.5 text-ink">{dev.deviceModel || dev.deviceId || 'Android Phone'}</td>
+                        <td className="px-4 py-3.5 text-ink-muted">{dev.androidVersion || 'Android 14'}</td>
+                        <td className="px-4 py-3.5 font-mono text-ink-muted tabular-nums">{dev.appVersion || 'v1.0.4'}</td>
+                        <td className="px-4 py-3.5">
                           {dev.batteryOptimizationDisabled !== false ? (
-                            <span className="text-emerald-400 font-semibold bg-emerald-500/10 px-2 py-0.5 rounded text-[10px]">
-                              Unrestricted (Good)
-                            </span>
+                            <StatusBadge tone="success">Unrestricted</StatusBadge>
                           ) : (
-                            <span className="text-amber-400 font-semibold bg-amber-500/10 px-2 py-0.5 rounded text-[10px]">
-                              Optimized (Warning)
-                            </span>
+                            <StatusBadge tone="warning">Optimized</StatusBadge>
                           )}
                         </td>
-                        <td className="p-4">
+                        <td className="px-4 py-3.5">
                           {isSafOk ? (
-                            <span className="text-teal-400 font-semibold text-[11px]">Authorized</span>
+                            <StatusBadge tone="accent">Authorized</StatusBadge>
                           ) : (
-                            <span className="text-rose-400 font-semibold text-[11px]">Not Authorized</span>
+                            <StatusBadge tone="error">Not authorized</StatusBadge>
                           )}
                         </td>
-                        <td className="p-4 font-mono font-medium">
-                          <span className={syncInfo.color}>{syncInfo.text}</span>
-                        </td>
-                        <td className="p-4">
+                        <td className="px-4 py-3.5 font-mono tabular-nums">
                           <span
-                            className={`px-2.5 py-1 rounded text-[10px] font-bold ${
+                            className={
                               syncInfo.level === 'GREEN'
-                                ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20'
+                                ? 'text-status-successText'
                                 : syncInfo.level === 'YELLOW'
-                                ? 'bg-amber-500/10 text-amber-400 border border-amber-500/20'
-                                : 'bg-rose-500/10 text-rose-400 border border-rose-500/20'
-                            }`}
+                                ? 'text-status-warningText'
+                                : 'text-status-errorText'
+                            }
                           >
-                            {syncInfo.level === 'GREEN' ? 'HEALTHY' : syncInfo.level === 'YELLOW' ? 'SYNC DELAY' : 'INACTIVE (>2h)'}
+                            {syncInfo.text}
                           </span>
+                        </td>
+                        <td className="px-4 py-3.5">
+                          <StatusBadge
+                            tone={
+                              syncInfo.level === 'GREEN'
+                                ? 'success'
+                                : syncInfo.level === 'YELLOW'
+                                ? 'warning'
+                                : 'error'
+                            }
+                          >
+                            {syncInfo.level === 'GREEN'
+                              ? 'Healthy'
+                              : syncInfo.level === 'YELLOW'
+                              ? 'Sync delay'
+                              : 'Inactive (>2h)'}
+                          </StatusBadge>
                         </td>
                       </tr>
                     );
@@ -227,7 +244,7 @@ export default function DeviceHealthPage() {
               </tbody>
             </table>
           </div>
-        </div>
+        </AppCard>
       </main>
     </div>
   );

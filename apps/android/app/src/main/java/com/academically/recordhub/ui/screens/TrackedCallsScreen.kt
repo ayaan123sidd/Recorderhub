@@ -35,29 +35,20 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.academically.recordhub.data.local.AppDatabase
 import com.academically.recordhub.data.local.CallEventEntity
+import com.academically.recordhub.ui.components.RecordHubIconButton
+import com.academically.recordhub.ui.theme.RecordHubThemeTokens
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.*
 
-private val ScreenBg = Color(0xFFFAFAFA)
-private val CardBg = Color(0xFFFFFFFF)
-private val TextPrimary = Color(0xFF1A1F2C)
-private val TextSecondary = Color(0xFF64748B)
-private val CardBorderColor = Color(0xFFE2E8F0)
-private val AmberFab = Color(0xFFFAB005)
-private val GreenCall = Color(0xFF22C55E)
-private val OrangeCall = Color(0xFFF97316)
-private val RedCall = Color(0xFFEF4444)
-private val WhatsAppColor = Color(0xFF25D366)
-private val NoteBarBg = Color(0xFFF1F5F9)
-
 @Composable
 fun TrackedCallsScreen(
     callEvents: List<CallEventEntity>,
     onScanCallLogs: () -> Unit
 ) {
+    val colors = RecordHubThemeTokens.colors
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var selectedFilter by remember { mutableStateOf("All Calls") }
@@ -96,190 +87,195 @@ fun TrackedCallsScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(ScreenBg)
+            .background(colors.background)
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // 1. Top Header Bar
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .statusBarsPadding()
-                    .padding(horizontal = 20.dp, vertical = 12.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Call History",
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 24.sp,
-                    color = TextPrimary
-                )
-
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    IconButton(
-                        onClick = onScanCallLogs,
-                        modifier = Modifier.size(28.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.FilterList,
-                            contentDescription = "Filter",
-                            tint = TextPrimary,
-                            modifier = Modifier.size(22.dp)
-                        )
-                    }
-
-                    IconButton(
-                        onClick = { showExportDialog = true },
-                        modifier = Modifier.size(28.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.GridOn,
-                            contentDescription = "Export Excel",
-                            tint = TextPrimary,
-                            modifier = Modifier.size(22.dp)
-                        )
-                    }
-                }
-            }
-
-            // 2. Horizontal Filter Tabs
-            val filters = listOf(
-                FilterTab("All Calls", Icons.Default.Call, TextSecondary),
-                FilterTab("Incoming", Icons.AutoMirrored.Filled.CallReceived, GreenCall),
-                FilterTab("Outgoing", Icons.AutoMirrored.Filled.CallMade, OrangeCall),
-                FilterTab("Missed", Icons.Default.CallMissed, RedCall),
-                FilterTab("Rejected", Icons.Default.CallEnd, RedCall)
+            // 1. Shared Stitch App Header
+            com.academically.recordhub.ui.components.RecordHubTopBar(
+                title = "Call History",
+                subtitle = "Counselor SIM 1 & WhatsApp activity"
             )
 
-            LazyRow(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .background(colors.background)
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                items(filters) { filter ->
-                    val isSelected = selectedFilter == filter.name
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable { selectedFilter = filter.name }
-                            .padding(horizontal = 6.dp, vertical = 4.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Icon(
-                                imageVector = filter.icon,
-                                contentDescription = filter.name,
-                                tint = if (isSelected) filter.color else TextSecondary,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Text(
-                                text = filter.name,
-                                fontSize = 13.5.sp,
-                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                color = if (isSelected) TextPrimary else TextSecondary
-                            )
-                        }
+                // 2. Segmented 4-Tab Filter Bar (All / Inbound / Outbound / Missed)
+                val filters = listOf(
+                    FilterTab("All Calls", Icons.Default.Call, colors.accent),
+                    FilterTab("Incoming", Icons.AutoMirrored.Filled.CallReceived, colors.secondaryAccent),
+                    FilterTab("Outgoing", Icons.AutoMirrored.Filled.CallMade, colors.accent),
+                    FilterTab("Missed", Icons.Default.CallMissed, colors.errorText)
+                )
 
-                        Spacer(modifier = Modifier.height(3.dp))
-
-                        if (isSelected) {
-                            Box(
-                                modifier = Modifier
-                                    .size(4.dp)
-                                    .clip(CircleShape)
-                                    .background(TextPrimary)
-                            )
-                        } else {
-                            Spacer(modifier = Modifier.height(4.dp))
-                        }
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(6.dp))
-
-            // 3. Search Bar
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp)
-                    .height(44.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(CardBg)
-                    .border(BorderStroke(1.dp, CardBorderColor), RoundedCornerShape(10.dp))
-                    .padding(horizontal = 12.dp),
-                contentAlignment = Alignment.CenterStart
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = colors.surfaceMuted,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Search,
-                        contentDescription = "Search",
-                        tint = Color(0xFF94A3B8),
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    androidx.compose.foundation.text.BasicTextField(
-                        value = searchQuery,
-                        onValueChange = { searchQuery = it },
-                        modifier = Modifier.weight(1f),
-                        singleLine = true,
-                        decorationBox = { innerTextField ->
-                            if (searchQuery.isEmpty()) {
-                                Text("Search", color = Color(0xFF94A3B8), fontSize = 14.sp)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        filters.forEach { filter ->
+                            val isSelected = selectedFilter == filter.name
+                            val label = when (filter.name) {
+                                "All Calls" -> "All"
+                                "Incoming" -> "Inbound"
+                                "Outgoing" -> "Outbound"
+                                else -> filter.name
                             }
-                            innerTextField()
+                            Surface(
+                                onClick = { selectedFilter = filter.name },
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (isSelected) colors.surface else Color.Transparent,
+                                shadowElevation = if (isSelected) 1.dp else 0.dp,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center,
+                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = filter.icon,
+                                        contentDescription = label,
+                                        tint = if (isSelected) colors.accent else colors.textSecondary,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = label,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                        color = if (isSelected) colors.accent else colors.textSecondary,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
                         }
-                    )
-                    if (searchQuery.isNotEmpty()) {
-                        Icon(
-                            imageVector = Icons.Default.Close,
-                            contentDescription = "Clear",
-                            tint = Color(0xFF94A3B8),
-                            modifier = Modifier
-                                .size(18.dp)
-                                .clickable { searchQuery = "" }
-                        )
                     }
                 }
-            }
 
-            Spacer(modifier = Modifier.height(10.dp))
+                // 3. Search Bar + Filter/Scan Button Row
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(42.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(colors.surface)
+                            .border(BorderStroke(1.dp, colors.border.copy(alpha = 0.6f)), RoundedCornerShape(12.dp))
+                            .padding(horizontal = 12.dp),
+                        contentAlignment = Alignment.CenterStart
+                    ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Search,
+                            contentDescription = "Search",
+                            tint = colors.textTertiary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        androidx.compose.foundation.text.BasicTextField(
+                            value = searchQuery,
+                            onValueChange = { searchQuery = it },
+                            modifier = Modifier.weight(1f),
+                            singleLine = true,
+                            textStyle = androidx.compose.ui.text.TextStyle(color = colors.textPrimary, fontSize = 14.sp),
+                            decorationBox = { innerTextField ->
+                                if (searchQuery.isEmpty()) {
+                                    Text("Search counselor, student, or number", color = colors.textTertiary, fontSize = 13.5.sp)
+                                }
+                                innerTextField()
+                            }
+                        )
+                        if (searchQuery.isNotEmpty()) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Clear",
+                                tint = colors.textTertiary,
+                                modifier = Modifier
+                                    .size(18.dp)
+                                    .clickable { searchQuery = "" }
+                            )
+                        }
+                    }
+                }
+
+                    RecordHubIconButton(
+                        icon = Icons.Default.FilterList,
+                        contentDescription = "Scan & Sync Calls",
+                        onClick = onScanCallLogs
+                    )
+                    RecordHubIconButton(
+                        icon = Icons.Default.GridOn,
+                        contentDescription = "Export Excel",
+                        onClick = { showExportDialog = true }
+                    )
+                }
+            }
+            HorizontalDivider(thickness = 1.dp, color = colors.border)
 
             // 4. Grouped Call History List
             if (filteredCalls.isEmpty()) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .weight(1f),
+                        .weight(1f)
+                        .padding(16.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    Surface(
+                        color = colors.surface,
+                        shape = MaterialTheme.shapes.medium,
+                        border = BorderStroke(1.dp, colors.border),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Phone,
-                            contentDescription = null,
-                            tint = Color(0xFFCBD5E1),
-                            modifier = Modifier.size(48.dp)
-                        )
-                        Text(
-                            text = "No calls found",
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = TextSecondary
-                        )
+                        Column(
+                            modifier = Modifier.padding(28.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.surfaceContainer),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Phone,
+                                    contentDescription = null,
+                                    tint = colors.textTertiary,
+                                    modifier = Modifier.size(24.dp)
+                                )
+                            }
+                            Text(
+                                text = "No calls found",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.textPrimary
+                            )
+                            Text(
+                                text = "Synced SIM and WhatsApp calls matching this filter will appear here automatically.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.textSecondary,
+                                textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                            )
+                        }
                     }
                 }
             } else {
@@ -288,17 +284,17 @@ fun TrackedCallsScreen(
                         .fillMaxWidth()
                         .weight(1f)
                         .padding(horizontal = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
-                    contentPadding = PaddingValues(bottom = 80.dp)
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    contentPadding = PaddingValues(top = 12.dp, bottom = 84.dp)
                 ) {
                     groupedCalls.forEach { (dateHeader, callsForDate) ->
                         item(contentType = "date_header") {
                             Text(
                                 text = dateHeader,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 15.sp,
-                                color = TextPrimary,
-                                modifier = Modifier.padding(top = 8.dp, bottom = 4.dp),
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 13.sp,
+                                color = colors.textSecondary,
+                                modifier = Modifier.padding(top = 6.dp, bottom = 2.dp),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -348,26 +344,26 @@ fun TrackedCallsScreen(
             }
         }
 
-        // 5. Floating Action Button
+        // 5. Floating Action Button (Stitch Primary Cobalt)
         FloatingActionButton(
             onClick = {
                 val intent = Intent(Intent.ACTION_DIAL)
                 intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 context.startActivity(intent)
             },
-            containerColor = AmberFab,
-            contentColor = TextPrimary,
+            containerColor = colors.accent,
+            contentColor = Color.White,
             shape = CircleShape,
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .padding(bottom = 20.dp, end = 20.dp)
                 .size(56.dp)
-                .shadow(6.dp, CircleShape)
+                .shadow(4.dp, CircleShape)
         ) {
             Icon(
                 imageVector = Icons.Default.Dialpad,
                 contentDescription = "Dialer",
-                modifier = Modifier.size(26.dp)
+                modifier = Modifier.size(24.dp)
             )
         }
     }
@@ -412,6 +408,8 @@ private fun CallHistoryItemCard(
     onCall: () -> Unit,
     onAddNote: () -> Unit
 ) {
+    val colors = RecordHubThemeTokens.colors
+    val context = LocalContext.current
     val isIncoming = call.direction.equals("INCOMING", ignoreCase = true)
     val isMissed = call.status.equals("MISSED", ignoreCase = true) || call.status.equals("REJECTED", ignoreCase = true)
 
@@ -420,7 +418,15 @@ private fun CallHistoryItemCard(
     val durationText = "${call.durationSeconds}s"
 
     val isWhatsApp = call.disposition.contains("WhatsApp", ignoreCase = true) || call.idempotencyKey.startsWith("WA_")
-    val displayName = remember(call.disposition, call.phoneNumber) {
+    val isNumericPhone = remember(call.phoneNumber) {
+        com.academically.recordhub.utils.PhoneUtils.isPhoneNumberLike(call.phoneNumber)
+    }
+    val savedContactName = remember(call.phoneNumber, isNumericPhone) {
+        if (isNumericPhone) {
+            com.academically.recordhub.utils.PhoneUtils.lookupContactNameByPhone(context, call.phoneNumber)
+        } else null
+    }
+    val displayName = remember(call.disposition, call.phoneNumber, savedContactName, isNumericPhone) {
         if (call.disposition.isNotBlank() &&
             !call.disposition.equals("New Lead Inquiry", ignoreCase = true) &&
             !call.disposition.equals("Imported Phone Call", ignoreCase = true) &&
@@ -428,18 +434,21 @@ private fun CallHistoryItemCard(
             !call.disposition.equals("Manual Call Record", ignoreCase = true)
         ) {
             call.disposition
-        } else if (call.phoneNumber.isNotBlank()) {
+        } else if (isNumericPhone) {
+            savedContactName ?: "Unknown"
+        } else if (call.phoneNumber.isNotBlank() && !call.phoneNumber.equals("WhatsApp Contact", ignoreCase = true)) {
             call.phoneNumber
         } else {
-            "Contact"
+            "Unknown"
         }
     }
+    val displayNumber = if (isNumericPhone) call.phoneNumber else "Unknown"
 
     Card(
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = CardBg),
-        border = BorderStroke(1.dp, CardBorderColor),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+        shape = MaterialTheme.shapes.medium,
+        colors = CardDefaults.cardColors(containerColor = colors.surface),
+        border = BorderStroke(1.dp, colors.border),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
@@ -451,13 +460,13 @@ private fun CallHistoryItemCard(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(36.dp)
+                        .size(40.dp)
                         .clip(CircleShape)
                         .background(
                             when {
-                                isMissed -> RedCall
-                                isIncoming -> GreenCall
-                                else -> OrangeCall
+                                isMissed -> colors.errorBg
+                                isWhatsApp -> colors.secondarySoft
+                                else -> colors.surfaceContainer
                             }
                         ),
                     contentAlignment = Alignment.Center
@@ -469,12 +478,16 @@ private fun CallHistoryItemCard(
                             else -> Icons.AutoMirrored.Filled.CallMade
                         },
                         contentDescription = null,
-                        tint = Color.White,
+                        tint = when {
+                            isMissed -> colors.errorText
+                            isWhatsApp -> colors.secondaryAccent
+                            else -> colors.accent
+                        },
                         modifier = Modifier.size(18.dp)
                     )
                 }
 
-                Spacer(modifier = Modifier.width(10.dp))
+                Spacer(modifier = Modifier.width(12.dp))
 
                 Column(
                     modifier = Modifier
@@ -483,18 +496,18 @@ private fun CallHistoryItemCard(
                 ) {
                     Text(
                         text = displayName,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 14.sp,
-                        color = TextPrimary,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 15.sp,
+                        color = colors.textPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         softWrap = false
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
-                        text = call.phoneNumber,
+                        text = displayNumber,
                         fontSize = 12.5.sp,
-                        color = TextSecondary,
+                        color = colors.textSecondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         softWrap = false
@@ -507,28 +520,28 @@ private fun CallHistoryItemCard(
                 ) {
                     if (isWhatsApp) {
                         Surface(
-                            shape = RoundedCornerShape(4.dp),
-                            color = Color(0xFFDCFCE7)
+                            shape = RoundedCornerShape(999.dp),
+                            color = colors.secondarySoft
                         ) {
                             Text(
-                                text = "WA",
-                                fontSize = 9.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = Color(0xFF166534),
-                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                                text = "WhatsApp",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.secondaryAccent,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
                             )
                         }
                     } else {
-                        Box(
-                            modifier = Modifier
-                                .border(1.dp, Color(0xFF94A3B8), RoundedCornerShape(4.dp))
-                                .padding(horizontal = 4.dp, vertical = 1.dp)
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = colors.surfaceContainer
                         ) {
                             Text(
                                 text = if (call.simSlot == 0) "SIM 1" else "SIM 2",
-                                fontSize = 9.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = TextPrimary,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.accent,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
                                 maxLines = 1,
                                 softWrap = false
                             )
@@ -542,20 +555,20 @@ private fun CallHistoryItemCard(
                         Text(
                             text = callTime,
                             fontSize = 11.sp,
-                            color = TextSecondary,
+                            color = colors.textSecondary,
                             maxLines = 1,
                             softWrap = false
                         )
                         Text(
                             text = "•",
                             fontSize = 9.sp,
-                            color = Color(0xFFCBD5E1)
+                            color = colors.textTertiary
                         )
                         Text(
                             text = durationText,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Medium,
-                            color = TextSecondary,
+                            color = colors.textSecondary,
                             maxLines = 1,
                             softWrap = false
                         )
@@ -571,25 +584,25 @@ private fun CallHistoryItemCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(onClick = onCopyNumber, modifier = Modifier.size(34.dp)) {
-                    Icon(imageVector = Icons.Default.ContentCopy, contentDescription = "Copy", tint = Color(0xFF64748B), modifier = Modifier.size(17.dp))
+                    Icon(imageVector = Icons.Default.ContentCopy, contentDescription = "Copy", tint = colors.textSecondary, modifier = Modifier.size(17.dp))
                 }
                 IconButton(onClick = onSendSms, modifier = Modifier.size(34.dp)) {
-                    Icon(imageVector = Icons.Default.ChatBubbleOutline, contentDescription = "SMS", tint = Color(0xFF0284C7), modifier = Modifier.size(18.dp))
+                    Icon(imageVector = Icons.Default.ChatBubbleOutline, contentDescription = "SMS", tint = colors.accent, modifier = Modifier.size(18.dp))
                 }
                 IconButton(onClick = onOpenWhatsApp, modifier = Modifier.size(34.dp)) {
-                    Icon(imageVector = Icons.Default.Chat, contentDescription = "WhatsApp", tint = WhatsAppColor, modifier = Modifier.size(18.dp))
+                    Icon(imageVector = Icons.Default.Chat, contentDescription = "WhatsApp", tint = colors.secondaryAccent, modifier = Modifier.size(18.dp))
                 }
                 IconButton(onClick = onCall, modifier = Modifier.size(34.dp)) {
-                    Icon(imageVector = Icons.Default.Call, contentDescription = "Call", tint = Color(0xFF2563EB), modifier = Modifier.size(18.dp))
+                    Icon(imageVector = Icons.Default.Call, contentDescription = "Call", tint = colors.accent, modifier = Modifier.size(18.dp))
                 }
             }
 
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(NoteBarBg)
+                    .background(colors.surfaceMuted)
                     .clickable { onAddNote() }
-                    .padding(horizontal = 12.dp, vertical = 7.dp)
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -598,13 +611,13 @@ private fun CallHistoryItemCard(
                     Icon(
                         imageVector = Icons.Default.Description,
                         contentDescription = "Note",
-                        tint = Color(0xFF94A3B8),
+                        tint = colors.textTertiary,
                         modifier = Modifier.size(13.dp)
                     )
                     Text(
                         text = if (call.disposition.isNotBlank() && call.disposition != "New Lead Inquiry") call.disposition else "Tap to add note & tag",
                         fontSize = 11.5.sp,
-                        color = if (call.disposition.isBlank() || call.disposition == "New Lead Inquiry") Color(0xFF94A3B8) else TextPrimary,
+                        color = if (call.disposition.isBlank() || call.disposition == "New Lead Inquiry") colors.textTertiary else colors.textPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         softWrap = false
@@ -621,12 +634,14 @@ private fun AddNoteDialog(
     onDismiss: () -> Unit,
     onSave: (String) -> Unit
 ) {
+    val colors = RecordHubThemeTokens.colors
     var noteText by remember { mutableStateOf(if (call.disposition != "New Lead Inquiry") call.disposition else "") }
 
     Dialog(onDismissRequest = onDismiss) {
         Card(
-            shape = RoundedCornerShape(16.dp),
-            colors = CardDefaults.cardColors(containerColor = CardBg),
+            shape = MaterialTheme.shapes.medium,
+            colors = CardDefaults.cardColors(containerColor = colors.surface),
+            border = BorderStroke(1.dp, colors.border),
             modifier = Modifier.fillMaxWidth().padding(16.dp)
         ) {
             Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -634,12 +649,12 @@ private fun AddNoteDialog(
                     text = "Add Note & CRM Tag",
                     fontWeight = FontWeight.Bold,
                     fontSize = 17.sp,
-                    color = TextPrimary
+                    color = colors.textPrimary
                 )
                 Text(
                     text = "Call with ${call.phoneNumber}",
                     fontSize = 12.5.sp,
-                    color = TextSecondary
+                    color = colors.textSecondary
                 )
 
                 OutlinedTextField(
@@ -647,7 +662,7 @@ private fun AddNoteDialog(
                     onValueChange = { noteText = it },
                     placeholder = { Text("E.g. Interested in Academic Program, follow up Monday", fontSize = 13.sp) },
                     modifier = Modifier.fillMaxWidth().height(100.dp),
-                    shape = RoundedCornerShape(10.dp)
+                    shape = MaterialTheme.shapes.small
                 )
 
                 Row(
@@ -656,15 +671,15 @@ private fun AddNoteDialog(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     TextButton(onClick = onDismiss) {
-                        Text("Cancel", color = TextSecondary)
+                        Text("Cancel", color = colors.textSecondary)
                     }
                     Spacer(modifier = Modifier.width(8.dp))
                     Button(
                         onClick = { onSave(noteText) },
-                        colors = ButtonDefaults.buttonColors(containerColor = AmberFab, contentColor = TextPrimary),
-                        shape = RoundedCornerShape(10.dp)
+                        colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = Color.White),
+                        shape = MaterialTheme.shapes.small
                     ) {
-                        Text("Save Note", fontWeight = FontWeight.Bold)
+                        Text("Save Note", fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
@@ -678,32 +693,34 @@ private fun ExportSummaryDialog(
     onDismiss: () -> Unit,
     onExport: () -> Unit
 ) {
+    val colors = RecordHubThemeTokens.colors
     Dialog(onDismissRequest = onDismiss) {
         Card(
-            shape = RoundedCornerShape(16.dp),
-            colors = CardDefaults.cardColors(containerColor = CardBg),
+            shape = MaterialTheme.shapes.medium,
+            colors = CardDefaults.cardColors(containerColor = colors.surface),
+            border = BorderStroke(1.dp, colors.border),
             modifier = Modifier.fillMaxWidth().padding(16.dp)
         ) {
             Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("Export Call Report", fontWeight = FontWeight.Bold, fontSize = 17.sp, color = TextPrimary)
+                Text("Export Call Report", fontWeight = FontWeight.Bold, fontSize = 17.sp, color = colors.textPrimary)
                 Text(
                     text = "Export $totalCalls recorded call logs with duration, counselor notes, and channel metadata to Excel / CSV format.",
                     fontSize = 13.sp,
-                    color = TextSecondary,
+                    color = colors.textSecondary,
                     lineHeight = 18.sp
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.End
                 ) {
-                    TextButton(onClick = onDismiss) { Text("Close", color = TextSecondary) }
+                    TextButton(onClick = onDismiss) { Text("Close", color = colors.textSecondary) }
                     Spacer(modifier = Modifier.width(8.dp))
                     Button(
                         onClick = onExport,
-                        colors = ButtonDefaults.buttonColors(containerColor = AmberFab, contentColor = TextPrimary),
-                        shape = RoundedCornerShape(10.dp)
+                        colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = Color.White),
+                        shape = MaterialTheme.shapes.small
                     ) {
-                        Text("Download CSV", fontWeight = FontWeight.Bold)
+                        Text("Download CSV", fontWeight = FontWeight.SemiBold)
                     }
                 }
             }

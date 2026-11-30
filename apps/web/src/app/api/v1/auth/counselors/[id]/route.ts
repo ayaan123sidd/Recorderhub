@@ -3,11 +3,14 @@ import { connectToDatabase } from '@/lib/db';
 import { UserModel } from '@/lib/models';
 import mongoose from 'mongoose';
 import bcrypt from 'bcryptjs';
+import { requireAdmin } from '@/lib/require-session';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
 
 export async function PUT(req: Request, { params }: { params: { id: string } }) {
+  const auth = await requireAdmin(req);
+  if (!auth.ok) return auth.response;
   try {
     await connectToDatabase();
     const body = await req.json();
@@ -73,12 +76,19 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
 import { deleteCounselorCascade } from '@/lib/counselor-actions';
 
 export async function DELETE(req: Request, { params }: { params: { id: string } }) {
+  const auth = await requireAdmin(req);
+  if (!auth.ok) return auth.response;
   try {
     const id = params.id;
     if (!id || id === 'undefined') {
       return NextResponse.json({ message: 'Invalid counselor ID provided' }, { status: 400 });
     }
-    if (id.toLowerCase() === 'superadmin@academically.com') {
+    await connectToDatabase();
+    const targetQuery = mongoose.Types.ObjectId.isValid(id)
+      ? { _id: id }
+      : { email: id.toLowerCase().trim() };
+    const targetUser = await (UserModel as any).findOne(targetQuery).select('role').lean();
+    if (targetUser && String(targetUser.role || '').toUpperCase() === 'SUPER_ADMIN') {
       return NextResponse.json({ message: 'Super Admin account cannot be deleted' }, { status: 403 });
     }
     const result = await deleteCounselorCascade(id);

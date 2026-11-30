@@ -1,88 +1,158 @@
 'use client';
 
-import React, { Suspense } from 'react';
+import React, { Suspense, useState } from 'react';
 import Link from 'next/link';
 import { usePathname, useSearchParams, useRouter } from 'next/navigation';
-import { 
-  BarChart3, 
-  PhoneCall, 
-  PhoneIncoming, 
-  Mic, 
-  Users, 
-  UserCheck, 
-  CreditCard, 
-  Puzzle, 
-  HeartHandshake, 
-  Settings, 
-  ChevronDown,
-  History
+import {
+  BarChart3,
+  PhoneCall,
+  Mic,
+  Users,
+  UserCheck,
+  Settings,
+  History,
+  Menu,
+  X,
+  Smartphone,
 } from 'lucide-react';
 
 function NavigationInner() {
   const pathname = usePathname();
   const searchParams = useSearchParams();
   const currentView = searchParams.get('view') || 'teams';
-  const { role, email: userEmail, isAdmin, isSuperAdmin, isCounselor, mounted } = useUserRole();
+  const { isAdmin, isSuperAdmin, isCounselor, mounted } = useUserRole();
+  const [mobileOpen, setMobileOpen] = useState(false);
 
   const navItems = [
-    { name: 'Analytics', href: '/dashboard', icon: BarChart3, hasSub: true },
+    { name: 'Analytics', href: '/dashboard', icon: BarChart3 },
     { name: 'Calls', href: '/calls', icon: PhoneCall },
-    { name: 'Recording', href: '/calls?filter=recordings', icon: Mic },
-    ...(mounted && !isCounselor ? [
-      { name: 'Team Management', href: '/counselors?view=teams', viewKey: 'teams', icon: Users },
-    ] : []),
-    ...(mounted && (isAdmin || isSuperAdmin) ? [
-      { name: 'User Management', href: '/counselors?view=users', viewKey: 'users', icon: UserCheck },
-      { name: 'Activity Logs', href: '/activity', icon: History },
-      { name: 'Settings', href: '/settings', icon: Settings },
-    ] : []),
+    { name: 'Recordings', href: '/calls?filter=recordings', icon: Mic },
+    { name: 'Devices', href: '/device-health', icon: Smartphone },
+    ...(mounted && !isCounselor
+      ? [{ name: 'Teams', href: '/counselors?view=teams', viewKey: 'teams', icon: Users }]
+      : []),
+    ...(mounted && (isAdmin || isSuperAdmin)
+      ? [
+          { name: 'Users', href: '/counselors?view=users', viewKey: 'users', icon: UserCheck },
+          { name: 'Activity', href: '/activity', icon: History },
+          { name: 'Settings', href: '/settings', icon: Settings },
+        ]
+      : []),
   ];
 
+  const renderLinks = (onNavigate?: () => void) => (
+    <nav className="px-3 py-3 space-y-0.5" aria-label="Main navigation">
+      {navItems.map((item, idx) => {
+        const Icon = item.icon;
+        let isActive = false;
+        if (item.viewKey) {
+          isActive = pathname === '/counselors' && currentView === item.viewKey;
+        } else if (item.href === '/calls?filter=recordings') {
+          isActive = pathname === '/calls' && searchParams.get('filter') === 'recordings';
+        } else if (item.href === '/calls') {
+          isActive =
+            (pathname === '/calls' && searchParams.get('filter') !== 'recordings') ||
+            pathname.startsWith('/calls/');
+        } else {
+          isActive =
+            pathname === item.href ||
+            (item.href !== '/dashboard' && pathname.startsWith(item.href));
+        }
+
+        return (
+          <Link
+            key={idx}
+            href={item.href}
+            onClick={onNavigate}
+            className={`flex items-center gap-3 px-3 py-2 rounded-control text-sm transition-colors duration-150 ${
+              isActive
+                ? 'bg-accent-soft text-accent font-medium'
+                : 'text-ink-muted hover:text-ink hover:bg-surface-muted'
+            }`}
+          >
+            <Icon className={`w-4 h-4 shrink-0 ${isActive ? 'text-accent' : 'text-ink-subtle'}`} />
+            <span>{item.name}</span>
+          </Link>
+        );
+      })}
+    </nav>
+  );
+
+  const brandHeader = (
+    <div className="px-5 py-3.5 border-b border-line flex items-center gap-3">
+      <img
+        src="/logo.jpg"
+        alt="RecordHub"
+        className="w-11 h-11 rounded-control object-contain shrink-0"
+      />
+      <span className="font-semibold text-ink text-base tracking-tight">RecordHub</span>
+    </div>
+  );
+
   return (
-    <aside className="w-64 bg-white border-r border-slate-200 flex flex-col justify-between h-screen sticky top-0 font-sans z-30">
-      <div>
-        {/* RecorderHub Brand Header */}
-        <div className="px-6 py-5 flex items-center space-x-2.5">
-          <div className="w-8 h-8 rounded-lg bg-rose-500 flex items-center justify-center text-white shadow-md shadow-rose-500/20 font-bold text-lg">
-            R
-          </div>
-          <span className="font-bold text-slate-900 text-xl tracking-tight">recorderhub</span>
+    <>
+      {/* Mobile Top Bar */}
+      <div className="md:hidden fixed top-0 left-0 right-0 h-14 bg-surface border-b border-line px-4 flex items-center justify-between z-40">
+        <div className="flex items-center gap-2.5">
+          <img
+            src="/logo.jpg"
+            alt="RecordHub"
+            className="w-10 h-10 rounded-control object-contain shrink-0"
+          />
+          <span className="font-semibold text-ink text-base tracking-tight">RecordHub</span>
         </div>
-
-        {/* Navigation List */}
-        <nav className="px-3 py-2 space-y-0.5">
-          {navItems.map((item, idx) => {
-            const Icon = item.icon;
-            let isActive = false;
-            if (item.viewKey) {
-              isActive = pathname === '/counselors' && currentView === item.viewKey;
-            } else {
-              isActive = pathname === item.href || (item.href !== '/dashboard' && pathname.startsWith(item.href));
-            }
-
-            return (
-              <Link
-                key={idx}
-                href={item.href}
-                className={`flex items-center justify-between px-3.5 py-2.5 rounded-lg text-sm font-medium transition-all ${
-                  isActive
-                    ? 'bg-rose-50 text-rose-600 font-semibold'
-                    : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
-                }`}
-              >
-                <div className="flex items-center space-x-3">
-                  <Icon className={`w-4 h-4 ${isActive ? 'text-rose-600' : 'text-slate-500'}`} />
-                  <span>{item.name}</span>
-                </div>
-                {item.hasSub && (
-                  <ChevronDown className={`w-3.5 h-3.5 ${isActive ? 'text-rose-600' : 'text-slate-400'}`} />
-                )}
-              </Link>
-            );
-          })}
-        </nav>
+        <button
+          type="button"
+          onClick={() => setMobileOpen(true)}
+          aria-label="Open menu"
+          className="p-2 rounded-control text-ink-muted hover:text-ink hover:bg-surface-muted cursor-pointer"
+        >
+          <Menu className="w-5 h-5" />
+        </button>
       </div>
-    </aside>
+
+      {/* Mobile Drawer Overlay */}
+      {mobileOpen && (
+        <div className="md:hidden fixed inset-0 z-50 flex">
+          <div
+            className="fixed inset-0 bg-ink/25 transition-opacity duration-150"
+            onClick={() => setMobileOpen(false)}
+          />
+          <aside className="relative w-64 max-w-[80vw] bg-surface border-r border-line h-full flex flex-col z-10">
+            <div className="px-5 py-3.5 border-b border-line flex items-center justify-between">
+              <div className="flex items-center gap-3">
+                <img
+                  src="/logo.jpg"
+                  alt="RecordHub"
+                  className="w-11 h-11 rounded-control object-contain shrink-0"
+                />
+                <span className="font-semibold text-ink text-base tracking-tight">RecordHub</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMobileOpen(false)}
+                aria-label="Close menu"
+                className="p-1.5 rounded-control text-ink-muted hover:text-ink cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto">{renderLinks(() => setMobileOpen(false))}</div>
+          </aside>
+        </div>
+      )}
+
+      {/* Desktop Sidebar */}
+      <aside className="hidden md:flex w-60 shrink-0 bg-surface border-r border-line flex-col justify-between h-screen sticky top-0 z-30">
+        <div>
+          {brandHeader}
+          {renderLinks()}
+        </div>
+        <div className="px-5 py-3.5 border-t border-line text-xs text-ink-subtle">
+          Academically Global
+        </div>
+      </aside>
+    </>
   );
 }
 
@@ -92,7 +162,7 @@ let activeCounselorFetchPromise: Promise<any[]> | null = null;
 
 async function getCachedCounselorList(): Promise<any[]> {
   const now = Date.now();
-  if (cachedCounselorList && (now - lastCounselorFetchTs < 60000)) {
+  if (cachedCounselorList && now - lastCounselorFetchTs < 60000) {
     return cachedCounselorList;
   }
   if (activeCounselorFetchPromise) {
@@ -131,7 +201,6 @@ export function useUserRole() {
       setRole('');
       setEmail('');
       setIsLoading(false);
-      // Clear any orphaned cookies
       document.cookie = 'recordhub_session=; path=/; max-age=0; SameSite=Lax';
       router.replace('/');
       return;
@@ -141,18 +210,40 @@ export function useUserRole() {
     setEmail(storedEmail);
     setIsLoading(false);
 
-    // Refresh role from server in background with request deduplication
-    getCachedCounselorList()
-      .then((users) => {
-        if (Array.isArray(users)) {
-          const current = users.find((u: any) => (u.email || '').toLowerCase() === storedEmail.toLowerCase());
-          if (current && current.role && current.role !== storedRole) {
-            setRole(current.role);
-            localStorage.setItem('userRole', current.role);
-          }
+    let cancelled = false;
+
+    // Keep client role/email aligned with the server-verified HTTPOnly session cookie
+    fetch('/api/v1/auth/session', { cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((sessionData) => {
+        if (cancelled || !sessionData?.valid || !sessionData?.user?.email) return;
+        const sessionEmail = String(sessionData.user.email).toLowerCase();
+        const sessionRole = String(sessionData.user.role || '');
+        if (sessionEmail !== storedEmail.toLowerCase()) {
+          setEmail(sessionEmail);
+          localStorage.setItem('userEmail', sessionEmail);
+        }
+        if (sessionRole && sessionRole !== storedRole) {
+          setRole(sessionRole);
+          localStorage.setItem('userRole', sessionRole);
         }
       })
-      .catch(() => {});
+      .catch(() => {
+        getCachedCounselorList()
+          .then((users) => {
+            if (cancelled || !Array.isArray(users)) return;
+            const current = users.find((u: any) => (u.email || '').toLowerCase() === storedEmail.toLowerCase());
+            if (current && current.role && current.role !== storedRole) {
+              setRole(current.role);
+              localStorage.setItem('userRole', current.role);
+            }
+          })
+          .catch(() => {});
+      });
+
+    return () => {
+      cancelled = true;
+    };
   }, [router]);
 
   const isSuperAdmin = role === 'SUPER_ADMIN';
@@ -167,7 +258,7 @@ export function useUserRole() {
 
 export function Navigation() {
   return (
-    <Suspense fallback={<aside className="w-64 bg-white border-r border-slate-200 h-screen sticky top-0" />}>
+    <Suspense fallback={<aside className="hidden md:flex w-60 bg-surface border-r border-line h-screen sticky top-0" />}>
       <NavigationInner />
     </Suspense>
   );

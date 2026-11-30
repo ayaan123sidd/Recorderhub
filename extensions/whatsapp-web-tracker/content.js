@@ -14,18 +14,26 @@
 (function () {
   'use strict';
 
-  // Inject inpage.js into the DOM to guarantee WebRTC audio capture runs in the page context
+  if (window.__recordhub_content_injected) return;
+  window.__recordhub_content_injected = true;
+
+  // Fallback inject inpage.js only if manifest world:MAIN hasn't already initialized it
   try {
-    const script = document.createElement('script');
-    script.src = chrome.runtime.getURL('inpage.js');
-    (document.head || document.documentElement).appendChild(script);
-    console.log('[RecordHub Content] Injected inpage.js WebRTC audio recorder into DOM.');
+    if (document.documentElement?.dataset?.recordhubInpage !== '1') {
+      const script = document.createElement('script');
+      script.src = chrome.runtime.getURL('inpage.js');
+      (document.head || document.documentElement).appendChild(script);
+      console.log('[RecordHub Content] Fallback-injected inpage.js into DOM.');
+    }
   } catch (injectErr) {
     console.warn('[RecordHub Content] Inpage injection note:', injectErr);
   }
 
   // ─── State ─────────────────────────────────────────────────────────────────
   let currentCallState = 'idle'; // 'idle' | 'calling' | 'connected' | 'ended'
+  let currentCallId = null;
+  let lastEndedCallId = null;
+  let idleResetTimer = null;
   let callStartTime = null;
   let callConnectedTime = null;
   let callContactName = '';
@@ -46,6 +54,8 @@
       'button[aria-label*="Video call" i]',
       'span[data-icon="audio-call"]',
       'span[data-icon="video-call"]',
+      'span[data-icon*="ic-call"]',
+      'span[data-icon*="ic-videocam"]',
     ],
     endCallButtons: [
       '[data-testid="end-call-btn"]',
@@ -59,6 +69,8 @@
       'div[role="button"][aria-label*="End call" i]',
       'div[role="button"][aria-label*="Hang up" i]',
       'div[role="button"][aria-label*="Decline" i]',
+      'span[data-icon*="ic-call-end"]',
+      '[data-icon*="call-end"]',
       'span[data-icon="hangup"]',
       'span[data-icon="call-cancel"]',
       'span[data-icon="call-end"]',
@@ -75,6 +87,7 @@
       'span[data-icon*="accept"]',
       'span[data-icon*="answer"]',
       'span[data-icon="phone-call"]',
+      'span[data-icon*="ic-call"]',
     ],
     chatHeaderTitle: [
       '#main header [data-testid="conversation-info-header-chat-title"]',
@@ -94,6 +107,9 @@
 
     // Timers: e.g. 00:00, 01:23, 1:23:45
     if (/^\d{1,2}:\d{2}(?::\d{2})?$/.test(s)) return true;
+
+    // SVG icon / WhatsApp CSS token names (e.g. ic-call-end-filled, ic-mic-off, video-call)
+    if (/^(?:ic|wds)[-_][a-z0-9_-]+$/i.test(s)) return true;
 
     const STATUS_WORDS = [
       'incoming', 'incoming call', 'incoming voice call', 'incoming video call',
@@ -117,11 +133,192 @@
     return false;
   }
 
+  function stripInvisibleMarks(val) {
+    return String(val || '')
+      .replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g, '')
+      .replace(/\u00a0/g, ' ');
+  }
+
   function cleanContactName(name) {
     if (!name) return '';
-    const trimmed = name.trim();
+    const trimmed = stripInvisibleMarks(name).trim();
     if (isCallStatusText(trimmed)) return '';
     return trimmed;
+  }
+
+  function stripJidOrTel(val) {
+    return stripInvisibleMarks(val)
+      .trim()
+      .replace(/^tel:/i, '')
+      .replace(/@(?:c\.us|s\.whatsapp\.net|lid|g\.us|broadcast)$/i, '')
+      .replace(/\b\d{1,2}:\d{2}(?::\d{2})?\b/g, '')
+      .trim();
+  }
+
+  function isPhoneNumberLike(val) {
+    const s = stripJidOrTel(val);
+    if (!s || isCallStatusText(s)) return false;
+    if (/[a-zA-Z]/.test(s)) return false;
+    const digits = s.replace(/\D/g, '');
+    return digits.length >= 7 && digits.length <= 15;
+  }
+
+  function isPlaceholderContactName(val) {
+    const s = String(val || '').trim().toLowerCase();
+    return !s ||
+      s === 'whatsapp contact' ||
+      s === 'incoming call' ||
+      s === 'contact' ||
+      s === 'unknown' ||
+      isCallStatusText(s);
+  }
+
+  /**
+   * Separates phoneNumber and saved contactName strictly:
+   * - Never copies a saved contact name into phoneNumber.
+   * - If the number is unsaved (or name equals the number), marks contactName as 'Unknown'.
+   */
+  function normalizeContactIdentity(rawPhone, rawName) {
+    const candidatePhone = stripJidOrTel(rawPhone);
+    const candidateName = stripInvisibleMarks(rawName).trim();
+
+    let resolvedPhone = '';
+    if (isPhoneNumberLike(candidatePhone)) {
+      resolvedPhone = candidatePhone;
+    } else if (isPhoneNumberLike(candidateName)) {
+      resolvedPhone = stripJidOrTel(candidateName);
+    }
+
+    let resolvedName = 'Unknown';
+    if (
+      candidateName &&
+      !isPlaceholderContactName(candidateName) &&
+      !isPhoneNumberLike(candidateName)
+    ) {
+      resolvedName = candidateName;
+    }
+
+    return {
+      contactName: resolvedName,
+      phoneNumber: resolvedPhone,
+    };
+  }
+
+  function normalizeMatchLabel(str) {
+    return stripInvisibleMarks(str).replace(/\s+/g, ' ').trim().toLowerCase();
+  }
+
+  let pendingClickedChatTarget = null;
+
+  function extractIdentifiersFromElement(rootEl) {
+    let phoneNumber = '';
+    let chatLid = '';
+    if (!rootEl) return { phoneNumber, chatLid };
+    const candidates = [rootEl, ...rootEl.querySelectorAll('[data-id], [data-jid]')];
+    for (let i = candidates.length - 1; i >= 0 && i >= candidates.length - 30; i--) {
+      const dataId = candidates[i].getAttribute?.('data-id') || candidates[i].getAttribute?.('data-jid') || '';
+      if (!dataId || /@(?:g\.us|broadcast)/i.test(dataId)) continue;
+      const phoneJidMatch = dataId.match(/(?:^|_)(\d{7,15})@(?:c\.us|s\.whatsapp\.net)(?:_|$)/i);
+      if (phoneJidMatch && phoneJidMatch[1]) {
+        phoneNumber = `+${phoneJidMatch[1]}`;
+        break;
+      }
+      if (!chatLid) {
+        const lidMatch = dataId.match(/(?:^|_)(\d{6,20}@lid)(?:_|$)/i);
+        if (lidMatch && lidMatch[1]) {
+          chatLid = lidMatch[1];
+        }
+      }
+    }
+    return { phoneNumber, chatLid };
+  }
+
+  function mainHeaderMatchesExpectedName(expectedName) {
+    const target = normalizeMatchLabel(expectedName);
+    if (!target || target === 'unknown' || isPhoneNumberLike(expectedName)) return true;
+
+    const candidates = [];
+    for (const sel of SELECTORS.chatHeaderTitle) {
+      const els = document.querySelectorAll(sel);
+      for (const el of els) {
+        if (!el || el.closest('svg') || el.closest('[data-icon]')) continue;
+        const txt = normalizeMatchLabel(el.getAttribute('title') || el.textContent || '');
+        if (!txt || isCallStatusText(txt) || /^(?:last seen|online|typing|recording|click here)/i.test(txt)) continue;
+        if (txt === target || txt.includes(target) || target.includes(txt)) {
+          return true;
+        }
+        candidates.push(txt);
+      }
+    }
+
+    // Only reject if we saw real header contact text and none matched expectedName
+    return candidates.length === 0;
+  }
+
+  /**
+   * Extracts peer phone number and/or multi-device `@lid` from clicked call row, `#main`,
+   * or `#pane-side` active row when matching the expected call participant.
+   */
+  function extractChatIdentifiersFromMainChat(expectedName = '') {
+    let phoneNumber = '';
+    let chatLid = '';
+
+    // 1. Clicked Call-tab / sidebar row metadata captured right when dialing
+    if (pendingClickedChatTarget && Date.now() - pendingClickedChatTarget.ts < 15000) {
+      const clickedName = normalizeMatchLabel(pendingClickedChatTarget.contactName);
+      const targetNorm = normalizeMatchLabel(expectedName);
+      if (!targetNorm || !clickedName || clickedName === targetNorm || clickedName.includes(targetNorm) || targetNorm.includes(clickedName)) {
+        if (pendingClickedChatTarget.phoneNumber) phoneNumber = pendingClickedChatTarget.phoneNumber;
+        if (pendingClickedChatTarget.chatLid) chatLid = pendingClickedChatTarget.chatLid;
+        if (phoneNumber) return { phoneNumber, chatLid };
+      }
+    }
+
+    if (mainHeaderMatchesExpectedName(expectedName)) {
+      const mainEl = document.getElementById('main');
+      const mainIds = extractIdentifiersFromElement(mainEl);
+      phoneNumber = mainIds.phoneNumber || phoneNumber;
+      chatLid = chatLid || mainIds.chatLid;
+
+      if (!phoneNumber) {
+        const telLink = document.querySelector('#main header a[href^="tel:"]');
+        if (telLink) {
+          const hrefVal = stripJidOrTel(telLink.getAttribute('href') || '');
+          if (isPhoneNumberLike(hrefVal)) phoneNumber = hrefVal;
+        }
+      }
+
+      if (!phoneNumber) {
+        const subtitleEl = document.querySelector('#main header [data-testid="conversation-info-header-chat-subtitle"], #main header span[title]');
+        if (subtitleEl && !subtitleEl.closest('svg')) {
+          const txt = stripInvisibleMarks(subtitleEl.getAttribute('title') || subtitleEl.textContent || '').trim();
+          const phoneMatch = txt.match(/(?:\+?\d{1,3}[-.\s]?)?\(?\d{2,5}\)?[-.\s]?\d{3,5}[-.\s]?\d{3,5}/);
+          if (phoneMatch && isPhoneNumberLike(phoneMatch[0])) {
+            phoneNumber = phoneMatch[0].trim();
+          }
+        }
+      }
+    }
+
+    // 2. Fallback to selected sidebar chat/call row if its title matches expectedName
+    if (!phoneNumber && !chatLid) {
+      const selectedRow = document.querySelector('#pane-side [aria-selected="true"]');
+      if (selectedRow) {
+        const targetNorm = normalizeMatchLabel(expectedName);
+        const rowTxt = normalizeMatchLabel(selectedRow.textContent || '');
+        if (!targetNorm || (rowTxt && rowTxt.includes(targetNorm))) {
+          const sideIds = extractIdentifiersFromElement(selectedRow);
+          phoneNumber = sideIds.phoneNumber || phoneNumber;
+          chatLid = chatLid || sideIds.chatLid;
+        }
+      }
+    }
+
+    return { phoneNumber, chatLid };
+  }
+
+  function extractPhoneFromMainChat(expectedName = '') {
+    return extractChatIdentifiersFromMainChat(expectedName).phoneNumber;
   }
 
   /**
@@ -176,60 +373,56 @@
     let detectedPhone = '';
     let detectedName = '';
 
-    // 1. Check title attributes
+    // 1. Check title attributes (skip <svg> icon <title> tags like ic-call-end-filled)
     const titleEls = container.querySelectorAll('[title]');
     for (const tEl of titleEls) {
+      if (tEl.closest && (tEl.closest('svg') || tEl.closest('[data-icon]'))) continue;
       const titleVal = (tEl.getAttribute('title') || '').trim();
       if (!titleVal || isCallStatusText(titleVal)) continue;
 
-      const digits = titleVal.replace(/\D/g, '');
-      if (digits.length >= 10 && digits.length <= 15) {
-        if (!detectedPhone) detectedPhone = titleVal;
+      if (isPhoneNumberLike(titleVal)) {
+        if (!detectedPhone) detectedPhone = stripJidOrTel(titleVal);
       } else if (!detectedName && titleVal.length >= 2 && titleVal.length <= 60) {
         detectedName = titleVal;
       }
     }
 
-    // 2. Scan text lines in container
-    const rawText = container.innerText || container.textContent || '';
-    const lines = rawText.split('\n').map((l) => l.trim()).filter(Boolean);
-
-    for (const line of lines) {
-      if (isCallStatusText(line)) continue;
-
-      // Check for phone number pattern e.g. +91 761 766 6344, 9876543210, +1 555-1234
-      const phoneMatch = line.match(/(?:\+?\d{1,3}[-.\s]?)?\(?\d{2,5}\)?[-.\s]?\d{3,5}[-.\s]?\d{3,5}/);
-      if (phoneMatch) {
-        const digits = phoneMatch[0].replace(/\D/g, '');
-        if (digits.length >= 10 && digits.length <= 15) {
-          if (!detectedPhone) detectedPhone = line;
-        }
-      }
-
-      if (!detectedName && line.length >= 2 && line.length <= 60 && !isCallStatusText(line)) {
-        detectedName = line;
-      }
-    }
-
-    // 3. Scan dir="auto" elements (WhatsApp Web standard for contact names)
-    const autoEls = container.querySelectorAll('[dir="auto"], span, h1, h2, h3, div');
+    // 2. Scan leaf dir="auto" / span / heading elements (skip icons / nested container concatenation)
+    const autoEls = container.querySelectorAll('[dir="auto"], span, h1, h2, h3');
     for (const aEl of autoEls) {
-      const txt = (aEl.textContent || '').trim();
+      if (aEl.closest && (aEl.closest('svg') || aEl.closest('[data-icon]') || aEl.closest('button'))) continue;
+      if (aEl.querySelector && aEl.querySelector('span, div, button, svg')) continue;
+      const txt = stripJidOrTel(aEl.textContent || '');
       if (!txt || isCallStatusText(txt)) continue;
 
-      const digits = txt.replace(/\D/g, '');
-      if (digits.length >= 10 && digits.length <= 15) {
+      if (isPhoneNumberLike(txt)) {
         if (!detectedPhone) detectedPhone = txt;
       } else if (!detectedName && txt.length >= 2 && txt.length <= 50) {
         detectedName = txt;
       }
     }
 
+    // 3. Fallback: scan text lines in container (stripping inline call timers & matching exact phone substring)
+    if (!detectedPhone || !detectedName) {
+      const rawText = container.innerText || container.textContent || '';
+      const lines = rawText.split('\n').map((l) => stripJidOrTel(l)).filter(Boolean);
+
+      for (const line of lines) {
+        if (isCallStatusText(line)) continue;
+
+        const phoneMatch = line.match(/(?:\+?\d{1,3}[-.\s]?)?\(?\d{2,5}\)?[-.\s]?\d{3,5}[-.\s]?\d{3,5}/);
+        if (phoneMatch && isPhoneNumberLike(phoneMatch[0])) {
+          if (!detectedPhone) detectedPhone = phoneMatch[0].trim();
+        }
+
+        if (!detectedName && !isPhoneNumberLike(line) && line.length >= 2 && line.length <= 60 && !isCallStatusText(line)) {
+          detectedName = line;
+        }
+      }
+    }
+
     if (detectedPhone || detectedName) {
-      return {
-        contactName: detectedName || detectedPhone || 'WhatsApp Contact',
-        phoneNumber: detectedPhone || detectedName || 'WhatsApp Contact',
-      };
+      return normalizeContactIdentity(detectedPhone, detectedName);
     }
 
     return null;
@@ -295,10 +488,7 @@
     }
 
     if (detectedPhone || detectedName) {
-      return {
-        contactName: detectedName || detectedPhone || 'Incoming Call',
-        phoneNumber: detectedPhone || detectedName || 'WhatsApp Contact',
-      };
+      return normalizeContactIdentity(detectedPhone, detectedName);
     }
 
     return null;
@@ -310,8 +500,8 @@
       const incoming = getIncomingCallContactInfo();
       if (incoming) return incoming;
       return {
-        contactName: 'Incoming Call',
-        phoneNumber: 'WhatsApp Contact',
+        contactName: 'Unknown',
+        phoneNumber: '',
       };
     }
 
@@ -320,7 +510,11 @@
     const bannerContainer = getCallBannerContainer();
     if (bannerContainer) {
       const bannerContact = extractContactFromCallContainer(bannerContainer);
-      if (bannerContact && bannerContact.phoneNumber !== 'WhatsApp Contact') {
+      if (bannerContact && (bannerContact.phoneNumber || (bannerContact.contactName && bannerContact.contactName !== 'Unknown'))) {
+        if (!bannerContact.phoneNumber) {
+          const jidPhone = extractPhoneFromMainChat(bannerContact.contactName);
+          if (jidPhone) bannerContact.phoneNumber = jidPhone;
+        }
         return bannerContact;
       }
     }
@@ -331,7 +525,7 @@
 
     for (const sel of SELECTORS.chatHeaderTitle) {
       const el = document.querySelector(sel);
-      if (el) {
+      if (el && !el.closest('svg') && !el.closest('[data-icon]')) {
         const candidate = cleanContactName(el.getAttribute('title') || el.textContent || '');
         if (candidate) {
           headerName = candidate;
@@ -340,35 +534,30 @@
       }
     }
 
-    if (headerName) {
-      const cleanDigits = headerName.replace(/\D/g, '');
-      if (cleanDigits.length >= 10 && cleanDigits.length <= 15) {
-        headerPhone = headerName;
-      }
+    if (headerName && isPhoneNumberLike(headerName)) {
+      headerPhone = stripJidOrTel(headerName);
     }
 
     const headerEl = document.querySelector('#main header') || document.querySelector('header');
-    if (headerEl) {
+    if (headerEl && !headerPhone) {
       const text = headerEl.innerText || headerEl.textContent || '';
       const phoneMatch = text.match(/(?:\+?\d{1,3}[-.\s]?)?\(?\d{2,5}\)?[-.\s]?\d{3,5}[-.\s]?\d{3,5}/);
-      if (phoneMatch) {
-        const digits = phoneMatch[0].replace(/\D/g, '');
-        if (digits.length >= 10 && digits.length <= 15) {
-          headerPhone = phoneMatch[0].trim();
-        }
+      if (phoneMatch && isPhoneNumberLike(phoneMatch[0])) {
+        headerPhone = phoneMatch[0].trim();
       }
     }
 
+    if (!headerPhone) {
+      headerPhone = extractPhoneFromMainChat();
+    }
+
     if (headerPhone || headerName) {
-      return {
-        contactName: headerName || headerPhone || 'WhatsApp Contact',
-        phoneNumber: headerPhone || headerName || 'WhatsApp Contact',
-      };
+      return normalizeContactIdentity(headerPhone, headerName);
     }
 
     return {
-      contactName: 'WhatsApp Contact',
-      phoneNumber: 'WhatsApp Contact',
+      contactName: 'Unknown',
+      phoneNumber: '',
     };
   }
 
@@ -408,9 +597,236 @@
 
   // ─── Call Lifecycle ────────────────────────────────────────────────────────
 
+  function generateCallId(phone) {
+    const digits = String(phone || '').replace(/\D/g, '');
+    const suffix = Math.random().toString(36).substring(2, 8);
+    return `WA_WEB_${digits || 'UNKNOWN'}_${Date.now()}_${suffix}`;
+  }
+
+  function showExtensionReloadBanner() {
+    if (document.getElementById('recordhub-reload-banner')) return;
+    const banner = document.createElement('div');
+    banner.id = 'recordhub-reload-banner';
+    banner.style.cssText = 'position:fixed;bottom:16px;right:16px;z-index:999999;background:#dc2626;color:#fff;padding:10px 14px;border-radius:10px;font-family:system-ui,sans-serif;font-size:12px;font-weight:600;box-shadow:0 8px 24px rgba(0,0,0,0.3);display:flex;align-items:center;gap:10px;';
+    banner.textContent = 'RecorderHub extension updated. Refresh WhatsApp Web to record calls.';
+    const btn = document.createElement('button');
+    btn.textContent = 'Refresh';
+    btn.style.cssText = 'background:#fff;color:#991b1b;border:none;border-radius:6px;padding:4px 8px;font-weight:700;cursor:pointer;';
+    btn.onclick = () => window.location.reload();
+    banner.appendChild(btn);
+    (document.body || document.documentElement)?.appendChild(banner);
+  }
+
+  function sendToBackground(payload, retriesLeft = 3, onDone = null) {
+    try {
+      chrome.runtime.sendMessage(payload, (response) => {
+        if (chrome.runtime.lastError) {
+          const msg = chrome.runtime.lastError.message || '';
+          console.warn('[RecordHub Content] Message warning:', payload.type, msg);
+          if (msg.includes('Extension context invalidated')) {
+            showExtensionReloadBanner();
+          } else if (retriesLeft > 0) {
+            const delay = (4 - retriesLeft) * 300;
+            setTimeout(() => sendToBackground(payload, retriesLeft - 1, onDone), delay);
+            return;
+          }
+          if (typeof onDone === 'function') {
+            onDone({ success: false, error: msg });
+          }
+          return;
+        }
+        if (typeof onDone === 'function') onDone(response);
+      });
+    } catch (err) {
+      console.warn('[RecordHub Content] sendMessage failed:', payload.type, err);
+      if (String(err?.message || err).includes('Extension context invalidated')) {
+        showExtensionReloadBanner();
+      }
+      if (typeof onDone === 'function') {
+        onDone({ success: false, error: err?.message || String(err) });
+      }
+    }
+  }
+
+  function sendRecordingToBackground(data) {
+    const audioDataUrl = data?.audioDataUrl || '';
+    const callId = data?.callId || currentCallId || lastEndedCallId;
+    const CHUNK_THRESHOLD = 8 * 1024 * 1024; // 8MB DataURL -> stream in 2MB chunks over Port
+
+    if (!audioDataUrl || !callId) return;
+
+    if (audioDataUrl.length <= CHUNK_THRESHOLD) {
+      sendToBackground(
+        {
+          type: 'UPLOAD_RECORDING',
+          callId,
+          audioDataUrl,
+          fileSizeBytes: data.fileSizeBytes,
+          mimeType: data.mimeType,
+          attachedSources: data.attachedSources,
+          audioDiagnostics: data.audioDiagnostics,
+          debugLogs: data.debugLogs,
+        },
+        3,
+        (res) => {
+          if (!res || res.success === false) {
+            const errReason = res?.error || res?.reason || 'No ACK from extension background worker for audio upload';
+            console.warn('[RecordHub Content] UPLOAD_RECORDING not acknowledged cleanly:', callId, errReason);
+            if (!res?.persisted) {
+              sendToBackground({
+                type: 'RECORDING_FAILED',
+                callId,
+                reason: errReason,
+                diagnostics: data.audioDiagnostics,
+                debugLogs: data.debugLogs,
+              });
+            }
+          }
+        }
+      );
+      return;
+    }
+
+    let ackReceived = false;
+    try {
+      const port = chrome.runtime.connect({ name: 'recordhub-audio-stream' });
+      const CHUNK_SIZE = 2 * 1024 * 1024;
+      const totalChunks = Math.ceil(audioDataUrl.length / CHUNK_SIZE);
+      console.log(`[RecordHub Content] 📡 Streaming large recording (${audioDataUrl.length} chars) in ${totalChunks} chunks for ${callId}...`);
+
+      port.onMessage.addListener((ack) => {
+        if (ack && ack.ok) {
+          ackReceived = true;
+          console.log('[RecordHub Content] ✅ Large audio stream persisted by background:', callId);
+          try { port.disconnect(); } catch (_) {}
+        }
+      });
+
+      port.onDisconnect.addListener(() => {
+        const errMsg = chrome.runtime.lastError?.message || 'Port disconnected before ack';
+        if (!ackReceived) {
+          console.warn('[RecordHub Content] Audio stream port disconnected early:', errMsg);
+          sendToBackground({
+            type: 'UPLOAD_RECORDING',
+            callId,
+            audioDataUrl,
+            fileSizeBytes: data.fileSizeBytes,
+            mimeType: data.mimeType,
+            attachedSources: data.attachedSources,
+            audioDiagnostics: data.audioDiagnostics,
+            debugLogs: data.debugLogs,
+          });
+        }
+      });
+
+      port.postMessage({
+        type: 'AUDIO_STREAM_START',
+        callId,
+        totalChunks,
+        fileSizeBytes: data.fileSizeBytes,
+        mimeType: data.mimeType,
+        attachedSources: data.attachedSources,
+        audioDiagnostics: data.audioDiagnostics,
+        debugLogs: data.debugLogs,
+      });
+
+      for (let i = 0; i < totalChunks; i++) {
+        port.postMessage({
+          type: 'AUDIO_STREAM_CHUNK',
+          callId,
+          index: i,
+          chunk: audioDataUrl.slice(i * CHUNK_SIZE, (i + 1) * CHUNK_SIZE),
+        });
+      }
+
+      port.postMessage({ type: 'AUDIO_STREAM_END', callId });
+    } catch (streamErr) {
+      console.warn('[RecordHub Content] Port streaming failed, falling back to sendMessage:', streamErr);
+      sendToBackground({
+        type: 'UPLOAD_RECORDING',
+        callId,
+        audioDataUrl,
+        fileSizeBytes: data.fileSizeBytes,
+        mimeType: data.mimeType,
+        attachedSources: data.attachedSources,
+        audioDiagnostics: data.audioDiagnostics,
+        debugLogs: data.debugLogs,
+      });
+    }
+  }
+
+  let lastPhoneResolveKey = '';
+  let lastPhoneResolveAt = 0;
+
+  function requestContactPhoneResolution(contactNameOverride = '', callIdOverride = null) {
+    const targetCallId = callIdOverride || currentCallId;
+    if (!targetCallId || isPhoneNumberLike(callPhoneNumber)) return;
+
+    const rawName = String(contactNameOverride || callContactName || '').trim();
+    const usableName = (!isPlaceholderContactName(rawName) && !isPhoneNumberLike(rawName)) ? rawName : '';
+    const chatIds = extractChatIdentifiersFromMainChat(usableName);
+
+    if (chatIds.phoneNumber && isPhoneNumberLike(chatIds.phoneNumber)) {
+      const merged = normalizeContactIdentity(chatIds.phoneNumber, usableName || callContactName);
+      if (merged.phoneNumber) {
+        if (targetCallId === currentCallId) {
+          callPhoneNumber = merged.phoneNumber;
+          callContactName = merged.contactName;
+        }
+        sendToBackground({
+          type: 'CALL_STATE_UPDATE',
+          callId: targetCallId,
+          contactName: merged.contactName,
+          phoneNumber: merged.phoneNumber,
+          direction: callDirection || 'OUTGOING',
+        }, 1);
+        return;
+      }
+    }
+
+    if (!usableName && !chatIds.chatLid) return;
+
+    const resolveKey = `${targetCallId}|${usableName}|${chatIds.chatLid}`;
+    if (resolveKey === lastPhoneResolveKey && Date.now() - lastPhoneResolveAt < 1500) {
+      return;
+    }
+    lastPhoneResolveKey = resolveKey;
+    lastPhoneResolveAt = Date.now();
+
+    window.postMessage(
+      {
+        type: 'RECORDHUB_RESOLVE_CONTACT_PHONE',
+        callId: targetCallId,
+        contactName: usableName,
+        chatLid: chatIds.chatLid || '',
+      },
+      '*'
+    );
+  }
+
+  function resetCallStateToIdle() {
+    if (idleResetTimer) {
+      clearTimeout(idleResetTimer);
+      idleResetTimer = null;
+    }
+    currentCallState = 'idle';
+    currentCallId = null;
+    callStartTime = null;
+    callConnectedTime = null;
+    callContactName = '';
+    callPhoneNumber = '';
+    currentDuration = 0;
+    callDirection = null;
+    lastPhoneResolveKey = '';
+    lastPhoneResolveAt = 0;
+  }
+
   function onCallStart(direction) {
-    if (Date.now() - lastCallEndTime < 3500) return;
     if (currentCallState === 'calling' || currentCallState === 'connected') return;
+    if (Date.now() - lastCallEndTime < 500) return;
+    if (currentCallState === 'ended') {
+      resetCallStateToIdle();
+    }
 
     callDirection = direction || detectCallDirection();
     const contact = getActiveContactInfo(callDirection);
@@ -420,23 +836,33 @@
     callStartTime = new Date();
     callConnectedTime = null;
     currentDuration = 0;
+    currentCallId = generateCallId(callPhoneNumber);
 
-    console.log(`[RecordHub] 📞 WhatsApp call initiated: ${callContactName} (${callPhoneNumber}) [${callDirection}]`);
+    // Bind callId into inpage.js WebRTC/MediaRecorder session immediately
+    window.postMessage({ type: 'RECORDHUB_CALL_CONTEXT', callId: currentCallId }, '*');
+
+    console.log(`[RecordHub] 📞 WhatsApp call initiated (${currentCallId}): ${callContactName} (${callPhoneNumber}) [${callDirection}]`);
 
     // Notify background locally
-    chrome.runtime.sendMessage({
+    sendToBackground({
       type: 'CALL_STARTED',
+      callId: currentCallId,
       contactName: callContactName,
       phoneNumber: callPhoneNumber,
       direction: callDirection,
       status: 'IN_PROGRESS',
       startTime: callStartTime.toISOString(),
-    }).catch(() => {});
+    });
 
     showCallIndicator('Calling...');
+    requestContactPhoneResolution(callContactName, currentCallId);
+    startDurationTracking();
   }
 
   function onCallConnected() {
+    if (currentCallState === 'idle' || currentCallState === 'ended' || !currentCallId) {
+      onCallStart(detectCallDirection());
+    }
     if (currentCallState === 'connected') return;
 
     currentCallState = 'connected';
@@ -451,33 +877,41 @@
     if (callDirection === 'INCOMING') {
       const incoming = getIncomingCallContactInfo();
       if (incoming) {
-        if (incoming.contactName && incoming.contactName !== 'Incoming Call' && incoming.contactName !== 'WhatsApp Contact') {
-          callContactName = incoming.contactName;
-        }
-        if (incoming.phoneNumber && incoming.phoneNumber !== 'WhatsApp Contact') {
-          callPhoneNumber = incoming.phoneNumber;
-        }
+        const merged = normalizeContactIdentity(
+          incoming.phoneNumber || callPhoneNumber,
+          (!isPlaceholderContactName(incoming.contactName) && !isPhoneNumberLike(incoming.contactName))
+            ? incoming.contactName
+            : callContactName
+        );
+        callContactName = merged.contactName;
+        callPhoneNumber = merged.phoneNumber;
       }
     } else {
-      if (!callPhoneNumber || callPhoneNumber === 'WhatsApp Contact' || !callContactName || callContactName === 'WhatsApp Contact') {
+      if (!isPhoneNumberLike(callPhoneNumber) || isPlaceholderContactName(callContactName)) {
         const refreshed = getActiveContactInfo('OUTGOING');
-        if (refreshed.phoneNumber && refreshed.phoneNumber !== 'WhatsApp Contact') {
-          callPhoneNumber = refreshed.phoneNumber;
-          callContactName = refreshed.contactName || refreshed.phoneNumber;
-        }
+        const merged = normalizeContactIdentity(
+          refreshed.phoneNumber || callPhoneNumber,
+          (!isPlaceholderContactName(refreshed.contactName) && !isPhoneNumberLike(refreshed.contactName))
+            ? refreshed.contactName
+            : callContactName
+        );
+        callPhoneNumber = merged.phoneNumber;
+        callContactName = merged.contactName;
       }
     }
 
     console.log(`[RecordHub] 🟢 WhatsApp call connected: ${callContactName} (${callPhoneNumber}) [${callDirection}]`);
 
-    chrome.runtime.sendMessage({
+    sendToBackground({
       type: 'CALL_CONNECTED',
+      callId: currentCallId,
       contactName: callContactName,
       phoneNumber: callPhoneNumber,
       direction: callDirection,
       status: 'IN_PROGRESS',
-    }).catch(() => {});
+    });
 
+    requestContactPhoneResolution(callContactName, currentCallId);
     startDurationTracking();
   }
 
@@ -486,39 +920,40 @@
     if (currentCallState === 'ended') return;
 
     const endTime = new Date();
-    console.log('[RecordHub Content] 📵 onCallEnd invoked. Finalizing call state...');
-
-    // Signal inpage WebRTC recorder to stop immediately and package audio
-    window.postMessage({ type: 'RECORDHUB_STOP_RECORDING' }, '*');
+    const endedCallId = currentCallId;
+    lastEndedCallId = endedCallId;
+    console.log(`[RecordHub Content] 📵 onCallEnd invoked (${endedCallId}). Finalizing call state...`);
 
     // Final check for contact info before finalizing log
     if (callDirection === 'INCOMING') {
       const incoming = getIncomingCallContactInfo();
       if (incoming) {
-        if (incoming.contactName && incoming.contactName !== 'Incoming Call' && (!callContactName || callContactName === 'Incoming Call' || callContactName === 'WhatsApp Contact')) {
-          callContactName = incoming.contactName;
-        }
-        if (incoming.phoneNumber && incoming.phoneNumber !== 'WhatsApp Contact' && (!callPhoneNumber || callPhoneNumber === 'WhatsApp Contact')) {
-          callPhoneNumber = incoming.phoneNumber;
-        }
+        const merged = normalizeContactIdentity(
+          incoming.phoneNumber || callPhoneNumber,
+          (!isPlaceholderContactName(callContactName) && !isPhoneNumberLike(callContactName))
+            ? callContactName
+            : incoming.contactName
+        );
+        callContactName = merged.contactName;
+        callPhoneNumber = merged.phoneNumber;
       }
     } else {
-      if (!callPhoneNumber || callPhoneNumber === 'WhatsApp Contact' || !callContactName || callContactName === 'WhatsApp Contact') {
+      if (!isPhoneNumberLike(callPhoneNumber) || isPlaceholderContactName(callContactName)) {
         const refreshed = getActiveContactInfo('OUTGOING');
-        if (refreshed.phoneNumber && refreshed.phoneNumber !== 'WhatsApp Contact') {
-          callPhoneNumber = refreshed.phoneNumber;
-          callContactName = refreshed.contactName || refreshed.phoneNumber;
-        }
+        const merged = normalizeContactIdentity(
+          refreshed.phoneNumber || callPhoneNumber,
+          (!isPlaceholderContactName(callContactName) && !isPhoneNumberLike(callContactName))
+            ? callContactName
+            : refreshed.contactName
+        );
+        callPhoneNumber = merged.phoneNumber;
+        callContactName = merged.contactName;
       }
     }
 
-    // Ensure phone number and contact name synchronize
-    if ((!callPhoneNumber || callPhoneNumber === 'WhatsApp Contact') && callContactName && callContactName !== 'WhatsApp Contact' && callContactName !== 'Incoming Call') {
-      callPhoneNumber = callContactName;
-    }
-    if ((!callContactName || callContactName === 'WhatsApp Contact' || callContactName === 'Incoming Call') && callPhoneNumber && callPhoneNumber !== 'WhatsApp Contact') {
-      callContactName = callPhoneNumber;
-    }
+    const finalIdentity = normalizeContactIdentity(callPhoneNumber, callContactName);
+    callPhoneNumber = finalIdentity.phoneNumber;
+    callContactName = finalIdentity.contactName;
 
     const talkDuration = callConnectedTime
       ? Math.max(0, Math.round((endTime.getTime() - callConnectedTime.getTime()) / 1000))
@@ -533,6 +968,15 @@
       ? Math.max(currentDuration, talkDuration)
       : (callDirection === 'OUTGOING' ? Math.max(currentDuration, totalDuration) : 0);
 
+    const isMissedIncoming = callDirection === 'INCOMING' && !callConnectedTime && finalDuration === 0;
+
+    // Signal inpage WebRTC recorder to stop immediately and package audio (or discard missed ringtone)
+    window.postMessage({
+      type: 'RECORDHUB_STOP_RECORDING',
+      callId: endedCallId,
+      discard: isMissedIncoming,
+    }, '*');
+
     console.log(`[RecordHub] 📵 WhatsApp call ended: ${callContactName} (${callPhoneNumber}) [${callDirection}] • Talk time: ${finalDuration}s`);
 
     currentCallState = 'ended';
@@ -542,25 +986,20 @@
     hideCallIndicator();
 
     // Immediately send final call record to background for post-call cloud logging
-    chrome.runtime.sendMessage({
+    sendToBackground({
       type: 'CALL_ENDED',
+      callId: endedCallId,
       contactName: callContactName,
       phoneNumber: callPhoneNumber,
       direction: callDirection,
       duration: finalDuration,
-      status: finalDuration > 0 ? 'ANSWERED' : 'UNANSWERED',
+      status: finalDuration > 0 || callConnectedTime ? 'ANSWERED' : 'UNANSWERED',
+      wasConnected: Boolean(callConnectedTime),
       endTime: endTime.toISOString(),
-    }).catch(() => {});
+    });
 
-    setTimeout(() => {
-      currentCallState = 'idle';
-      callStartTime = null;
-      callConnectedTime = null;
-      callContactName = '';
-      callPhoneNumber = '';
-      currentDuration = 0;
-      callDirection = null;
-    }, 2000);
+    if (idleResetTimer) clearTimeout(idleResetTimer);
+    idleResetTimer = setTimeout(resetCallStateToIdle, 2000);
   }
 
   // ─── Real-Time Duration Display & Contact Polling ──────────────────────────
@@ -577,6 +1016,15 @@
         currentDuration = Math.round((Date.now() - callStartTime.getTime()) / 1000);
       }
       updateCallIndicator(currentDuration);
+
+      // Periodic 10s heartbeat to persist duration in service worker storage
+      if (currentDuration > 0 && currentDuration % 10 === 0 && currentCallId) {
+        sendToBackground({
+          type: 'CALL_HEARTBEAT',
+          callId: currentCallId,
+          duration: currentDuration,
+        }, 0);
+      }
 
       // Watchdog: If call is in ringing state ('calling') and has been ringing for > 4s,
       // check if the incoming/outgoing call UI has disappeared.
@@ -618,44 +1066,61 @@
       if (callDirection === 'INCOMING') {
         const incoming = getIncomingCallContactInfo();
         if (incoming) {
-          let updated = false;
-          if (incoming.contactName && incoming.contactName !== 'Incoming Call' && incoming.contactName !== 'WhatsApp Contact' && callContactName !== incoming.contactName) {
-            callContactName = incoming.contactName;
-            updated = true;
-          }
-          if (incoming.phoneNumber && incoming.phoneNumber !== 'WhatsApp Contact' && (!callPhoneNumber || callPhoneNumber === 'WhatsApp Contact')) {
-            callPhoneNumber = incoming.phoneNumber;
-            updated = true;
-          }
-          if (updated) {
+          const prevPhone = callPhoneNumber;
+          const prevName = callContactName;
+          const merged = normalizeContactIdentity(
+            incoming.phoneNumber || callPhoneNumber,
+            (!isPlaceholderContactName(incoming.contactName) && !isPhoneNumberLike(incoming.contactName))
+              ? incoming.contactName
+              : callContactName
+          );
+          callPhoneNumber = merged.phoneNumber;
+          callContactName = merged.contactName;
+          if (callPhoneNumber !== prevPhone || callContactName !== prevName) {
             console.log(`[RecordHub] 🎯 Resolved incoming caller (${currentDuration}s): ${callContactName} (${callPhoneNumber})`);
-            chrome.runtime.sendMessage({
+            sendToBackground({
               type: 'CALL_STATE_UPDATE',
+              callId: currentCallId,
               contactName: callContactName,
               phoneNumber: callPhoneNumber,
-            }).catch(() => {});
+            }, 1);
 
             const contactEl = document.querySelector('#recordhub-call-indicator .recordhub-indicator-contact');
-            if (contactEl) contactEl.textContent = callContactName;
+            if (contactEl) {
+              contactEl.textContent = (callContactName && callContactName !== 'Unknown') ? callContactName : (callPhoneNumber || 'Unknown');
+            }
           }
         }
       } else {
-        if (!callPhoneNumber || callPhoneNumber === 'WhatsApp Contact' || !callContactName || callContactName === 'WhatsApp Contact') {
+        if (!isPhoneNumberLike(callPhoneNumber) || isPlaceholderContactName(callContactName)) {
           const refreshed = getActiveContactInfo('OUTGOING');
-          if (refreshed.phoneNumber && refreshed.phoneNumber !== 'WhatsApp Contact') {
-            callPhoneNumber = refreshed.phoneNumber;
-            callContactName = refreshed.contactName || refreshed.phoneNumber;
+          const merged = normalizeContactIdentity(
+            refreshed.phoneNumber || callPhoneNumber,
+            (!isPlaceholderContactName(callContactName) && !isPhoneNumberLike(callContactName))
+              ? callContactName
+              : refreshed.contactName
+          );
+          if (merged.phoneNumber !== callPhoneNumber || merged.contactName !== callContactName) {
+            callPhoneNumber = merged.phoneNumber;
+            callContactName = merged.contactName;
             console.log(`[RecordHub] 🎯 Resolved outgoing contact info during call (${currentDuration}s): ${callContactName} (${callPhoneNumber})`);
-            chrome.runtime.sendMessage({
+            sendToBackground({
               type: 'CALL_STATE_UPDATE',
+              callId: currentCallId,
               contactName: callContactName,
               phoneNumber: callPhoneNumber,
-            }).catch(() => {});
+            }, 1);
 
             const contactEl = document.querySelector('#recordhub-call-indicator .recordhub-indicator-contact');
-            if (contactEl) contactEl.textContent = callContactName;
+            if (contactEl) {
+              contactEl.textContent = (callContactName && callContactName !== 'Unknown') ? callContactName : (callPhoneNumber || 'Unknown');
+            }
           }
         }
+      }
+
+      if (!isPhoneNumberLike(callPhoneNumber)) {
+        requestContactPhoneResolution(callContactName, currentCallId);
       }
     }, 1000);
   }
@@ -680,21 +1145,25 @@
           console.log('[RecordHub Content] 📡 Verified INCOMING call direction from WebRTC layer.');
           callDirection = 'INCOMING';
           // Purge any misattributed contact info from background chat (#main)
-          callContactName = 'Incoming Call';
-          callPhoneNumber = 'WhatsApp Contact';
+          callContactName = 'Unknown';
+          callPhoneNumber = '';
           const incoming = getIncomingCallContactInfo();
           if (incoming) {
-            if (incoming.contactName && incoming.contactName !== 'Incoming Call') callContactName = incoming.contactName;
-            if (incoming.phoneNumber && incoming.phoneNumber !== 'WhatsApp Contact') callPhoneNumber = incoming.phoneNumber;
+            callContactName = incoming.contactName;
+            callPhoneNumber = incoming.phoneNumber;
           }
-          chrome.runtime.sendMessage({
+          sendToBackground({
             type: 'CALL_STATE_UPDATE',
+            callId: currentCallId,
             contactName: callContactName,
             phoneNumber: callPhoneNumber,
             direction: 'INCOMING',
-          }).catch(() => {});
+          }, 1);
           const contactEl = document.querySelector('#recordhub-call-indicator .recordhub-indicator-contact');
-          if (contactEl) contactEl.textContent = callContactName;
+          if (contactEl) {
+            contactEl.textContent = (callContactName && callContactName !== 'Unknown') ? callContactName : (callPhoneNumber || 'Unknown');
+          }
+          requestContactPhoneResolution(callContactName, currentCallId);
         } else if (detectedDir === 'OUTGOING') {
           callDirection = 'OUTGOING';
         }
@@ -719,53 +1188,53 @@
 
       case 'RECORDHUB_PHONE_DETECTED':
         if (event.data.phoneNumber) {
-          console.log('[RecordHub Content] 📡 Received phone number from inpage SDP:', event.data.phoneNumber, event.data.source);
-          const detectedPhone = event.data.phoneNumber;
+          console.log('[RecordHub Content] 📡 Received phone number from inpage:', event.data.phoneNumber, event.data.source);
+          // Never treat local SDP as the remote lead's number (prevents counselor's own number overwriting lead)
+          if (event.data.source === 'local') {
+            console.log('[RecordHub Content] Ignoring local SDP phone number:', event.data.phoneNumber);
+            break;
+          }
+          const detectedPhone = stripJidOrTel(event.data.phoneNumber);
+          if (!isPhoneNumberLike(detectedPhone)) break;
 
-          if (callDirection === 'INCOMING') {
-            // Never use local description during incoming calls (that's the counselor's own number)
-            if (event.data.source === 'local') {
-              console.log('[RecordHub Content] Ignoring local SDP phone number during incoming call:', detectedPhone);
-              break;
-            }
+          const targetCallId = event.data.callId || currentCallId || (currentCallState === 'ended' ? lastEndedCallId : null);
+          if (!targetCallId) break;
 
-            callPhoneNumber = detectedPhone;
-            if (!callContactName || callContactName === 'WhatsApp Contact' || callContactName === 'Incoming Call' || isCallStatusText(callContactName)) {
-              callContactName = detectedPhone;
-            }
-          } else {
-            // OUTGOING call
-            if (!callPhoneNumber || callPhoneNumber === 'WhatsApp Contact') {
-              callPhoneNumber = detectedPhone;
-            }
-            if (!callContactName || callContactName === 'WhatsApp Contact') {
-              callContactName = detectedPhone;
+          const baseName = event.data.contactName || (targetCallId === currentCallId ? callContactName : '');
+          const merged = normalizeContactIdentity(detectedPhone, baseName);
+
+          if (targetCallId === currentCallId) {
+            callPhoneNumber = merged.phoneNumber;
+            callContactName = merged.contactName;
+            const contactEl = document.querySelector('#recordhub-call-indicator .recordhub-indicator-contact');
+            if (contactEl) {
+              contactEl.textContent = (callContactName && callContactName !== 'Unknown') ? callContactName : (callPhoneNumber || 'Unknown');
             }
           }
 
-          chrome.runtime.sendMessage({
+          sendToBackground({
             type: 'CALL_STATE_UPDATE',
-            contactName: callContactName,
-            phoneNumber: callPhoneNumber,
+            callId: targetCallId,
+            contactName: merged.contactName,
+            phoneNumber: merged.phoneNumber,
             direction: callDirection || 'INCOMING',
-          }).catch(() => {});
-
-          const contactEl = document.querySelector('#recordhub-call-indicator .recordhub-indicator-contact');
-          if (contactEl) contactEl.textContent = callContactName;
+          }, 1);
         }
         break;
 
       case 'RECORDHUB_AUDIO_RECORDED':
-        console.log('[RecordHub Content] 📦 Received recorded audio package. Active sources:', event.data.attachedSources);
-        chrome.runtime.sendMessage({
-          type: 'UPLOAD_RECORDING',
-          audioDataUrl: event.data.audioDataUrl,
-          fileSizeBytes: event.data.fileSizeBytes,
-          mimeType: event.data.mimeType,
-          attachedSources: event.data.attachedSources,
-          debugLogs: event.data.debugLogs,
-        }).catch((err) => {
-          console.warn('[RecordHub Content] Error sending audio to background:', err);
+        console.log('[RecordHub Content] 📦 Received recorded audio package. CallId:', event.data.callId || currentCallId || lastEndedCallId, 'Sources:', event.data.attachedSources);
+        sendRecordingToBackground(event.data);
+        break;
+
+      case 'RECORDHUB_AUDIO_FAILED':
+        console.warn('[RecordHub Content] ⚠️ Audio recording failed:', event.data.reason);
+        sendToBackground({
+          type: 'RECORDING_FAILED',
+          callId: event.data.callId || currentCallId || lastEndedCallId,
+          reason: event.data.reason || 'Audio capture failed',
+          diagnostics: event.data.diagnostics || null,
+          debugLogs: event.data.debugLogs || null,
         });
         break;
     }
@@ -780,9 +1249,27 @@
       if (callBtn) {
         userInitiatedOutgoingAt = Date.now();
         callDirection = 'OUTGOING';
+        const rowEl = callBtn.closest('[data-id], [data-jid], [role="listitem"], [role="row"]');
+        const rowIds = extractIdentifiersFromElement(rowEl);
+        let rowName = '';
+        if (rowEl && !rowEl.closest('#main header')) {
+          const titleSpan = rowEl.querySelector('span[title]:not(svg span), span[dir="auto"]');
+          if (titleSpan && !titleSpan.closest('svg')) {
+            rowName = cleanContactName(titleSpan.getAttribute('title') || titleSpan.textContent || '');
+          }
+        }
+        pendingClickedChatTarget = (rowIds.phoneNumber || rowIds.chatLid || rowName)
+          ? { contactName: rowName, phoneNumber: rowIds.phoneNumber, chatLid: rowIds.chatLid, ts: Date.now() }
+          : null;
         const contact = getActiveContactInfo('OUTGOING');
-        callContactName = contact.contactName;
-        callPhoneNumber = contact.phoneNumber;
+        const mergedClick = normalizeContactIdentity(
+          contact.phoneNumber || rowIds.phoneNumber,
+          (!isPlaceholderContactName(contact.contactName) && !isPhoneNumberLike(contact.contactName))
+            ? contact.contactName
+            : rowName
+        );
+        callContactName = mergedClick.contactName;
+        callPhoneNumber = mergedClick.phoneNumber;
         console.log('[RecordHub] Make call button clicked for:', callContactName, callPhoneNumber);
         onCallStart('OUTGOING');
         return;
@@ -819,19 +1306,25 @@
           ? extractContactFromCallContainer(card)
           : null;
 
-        if (directContact && directContact.phoneNumber !== 'WhatsApp Contact' && !isCallStatusText(directContact.phoneNumber)) {
-          callContactName = directContact.contactName;
-          callPhoneNumber = directContact.phoneNumber;
-        } else if (directContact && directContact.contactName && directContact.contactName !== 'WhatsApp Contact' && !isCallStatusText(directContact.contactName)) {
-          callContactName = directContact.contactName;
+        if (directContact) {
+          const merged = normalizeContactIdentity(
+            directContact.phoneNumber || callPhoneNumber,
+            (!isPlaceholderContactName(directContact.contactName) && !isPhoneNumberLike(directContact.contactName))
+              ? directContact.contactName
+              : callContactName
+          );
+          callContactName = merged.contactName;
+          callPhoneNumber = merged.phoneNumber;
         } else {
           const contact = getActiveContactInfo('INCOMING');
-          if (contact && contact.contactName && contact.contactName !== 'Incoming Call' && contact.contactName !== 'WhatsApp Contact') {
-            callContactName = contact.contactName;
-          }
-          if (contact && contact.phoneNumber && contact.phoneNumber !== 'WhatsApp Contact') {
-            callPhoneNumber = contact.phoneNumber;
-          }
+          const merged = normalizeContactIdentity(
+            contact?.phoneNumber || callPhoneNumber,
+            (!isPlaceholderContactName(contact?.contactName) && !isPhoneNumberLike(contact?.contactName))
+              ? contact.contactName
+              : callContactName
+          );
+          callContactName = merged.contactName;
+          callPhoneNumber = merged.phoneNumber;
         }
 
         console.log('[RecordHub] Incoming call accept clicked for:', callContactName, callPhoneNumber);
@@ -875,13 +1368,14 @@
           <span class="recordhub-indicator-duration">00:00</span>
         </div>
       `;
-      document.body.appendChild(indicator);
+      const host = document.body || document.documentElement;
+      if (host) host.appendChild(indicator);
     }
 
     const contactEl = indicator.querySelector('.recordhub-indicator-contact');
-    const validContact = (callContactName && !isCallStatusText(callContactName))
+    const validContact = (callContactName && !isPlaceholderContactName(callContactName))
       ? callContactName
-      : ((callPhoneNumber && !isCallStatusText(callPhoneNumber)) ? callPhoneNumber : 'WhatsApp Call');
+      : (isPhoneNumberLike(callPhoneNumber) ? callPhoneNumber : 'Unknown');
     if (contactEl) contactEl.textContent = validContact;
     indicator.classList.add('active');
   }
@@ -907,6 +1401,18 @@
   }
 
   // ─── Init ──────────────────────────────────────────────────────────────────
+
+  if (typeof chrome !== 'undefined' && chrome.runtime?.onMessage?.addListener) {
+    chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+      if (msg && msg.type === 'RECORDHUB_PING') {
+        sendResponse({
+          ok: true,
+          inpageActive: Boolean(document.documentElement?.dataset?.recordhubInpage),
+          callState: currentCallState,
+        });
+      }
+    });
+  }
 
   attachClickListeners();
   console.log('[RecordHub] 🚀 Real-time WhatsApp Web tracker initialized with WebRTC & DOM monitoring.');

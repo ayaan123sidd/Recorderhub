@@ -4,11 +4,18 @@ import { TeamModel, UserModel } from '@/lib/models';
 import { cacheGet, cacheSet, cacheDel } from '@/lib/cache';
 import { TEAMS_CACHE_KEY, TEAMS_CACHE_TTL } from '@/lib/cache-service';
 import mongoose from 'mongoose';
+import { requireSession, requireAdmin } from '@/lib/require-session';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
 
-export async function GET() {
+function escapeRegex(str: string): string {
+  return String(str || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+export async function GET(req: Request) {
+  const auth = await requireSession(req);
+  if (!auth.ok) return auth.response;
   try {
     const cached = await cacheGet<any[]>(TEAMS_CACHE_KEY);
     if (cached && Array.isArray(cached) && cached.length > 0) {
@@ -22,56 +29,13 @@ export async function GET() {
       teams = await (TeamModel as any).find().sort({ createdAt: -1 }).lean().exec();
     });
 
-    // If no teams exist in DB, check if we should auto-seed the upskill team for Rajdeep
-    if (!teams || teams.length === 0) {
-      const rajdeepUser = await (UserModel as any).findOne({
-        $or: [
-          { email: /rajdeep/i },
-          { firstName: /rajdeep/i },
-          { role: 'TEAM_LEAD' }
-        ]
-      }).lean().exec();
-
-      // Fetch existing counselors to include active counselors in upskill team
-      const counselors = await (UserModel as any).find({ role: { $in: ['COUNSELOR', 'AGENT', 'SALES'] } }).lean().exec();
-      const counselorNames = counselors.map((c: any) => `${c.firstName || ''} ${c.lastName || ''}`.trim() || c.email).filter(Boolean);
-
-      const defaultTeam = await (TeamModel as any).create({
-        name: 'upskill',
-        admin: rajdeepUser ? `${rajdeepUser.firstName || 'Rajdeep'} ${rajdeepUser.lastName || ''}`.trim() : 'Rajdeep',
-        admins: [
-          rajdeepUser ? `${rajdeepUser.firstName || 'Rajdeep'} ${rajdeepUser.lastName || ''}`.trim() : 'Rajdeep',
-          'rajdeepa@academically.com',
-          'Rajdeep'
-        ],
-        teamLeadEmail: rajdeepUser?.email || 'rajdeepa@academically.com',
-        teamLeadId: rajdeepUser?._id ? rajdeepUser._id.toString() : undefined,
-        members: counselorNames.length > 0 ? counselorNames : [
-          'Sameer',
-          'Sayan',
-          'Muskan',
-          'Himanshu',
-          'Priya',
-          'Raja',
-          'Gaurav',
-          'Shruti',
-          'Prakhar',
-          'Rahul',
-          'Neharika'
-        ],
-        installedRatio: `${counselorNames.length || 11} / ${counselorNames.length || 11}`,
-      });
-
-      teams = [defaultTeam];
-    }
-
     // Format _id as id for frontend compatibility
     const formatted = teams.map((t: any) => ({
       id: t._id ? t._id.toString() : t.id,
       _id: t._id ? t._id.toString() : t.id,
       name: t.name,
-      admin: t.admin || 'Rajdeep',
-      admins: Array.isArray(t.admins) && t.admins.length > 0 ? t.admins : [t.admin || 'Rajdeep'],
+      admin: t.admin || '',
+      admins: Array.isArray(t.admins) && t.admins.length > 0 ? t.admins : (t.admin ? [t.admin] : []),
       teamLeadEmail: t.teamLeadEmail,
       teamLeadId: t.teamLeadId,
       members: Array.isArray(t.members) ? t.members : [],
@@ -94,6 +58,8 @@ export async function GET() {
 }
 
 export async function POST(req: Request) {
+  const auth = await requireAdmin(req);
+  if (!auth.ok) return auth.response;
   try {
     await connectToDatabase();
     const body = await req.json();
@@ -103,8 +69,8 @@ export async function POST(req: Request) {
     }
 
     const teamName = body.name.trim();
-    const admin = (body.admin || 'Rajdeep').trim();
-    const admins = Array.isArray(body.admins) && body.admins.length > 0 ? body.admins : [admin];
+    const admin = (body.admin || '').trim();
+    const admins = Array.isArray(body.admins) && body.admins.length > 0 ? body.admins : (admin ? [admin] : []);
     const members = Array.isArray(body.members) ? body.members : [];
     const installedRatio = body.installedRatio || `${members.length} / ${members.length}`;
 
@@ -125,14 +91,14 @@ export async function POST(req: Request) {
       adminUser = await (UserModel as any).findOne({
         $or: [
           { email: adminTrimmed.toLowerCase() },
-          { email: new RegExp(`^${adminTrimmed.replace(/\s+/g, '')}@`, 'i') },
+          { email: new RegExp(`^${escapeRegex(adminTrimmed.replace(/\s+/g, ''))}@`, 'i') },
           {
             $and: [
-              { firstName: new RegExp(`^${firstNamePart}`, 'i') },
-              ...(lastNamePart ? [{ lastName: new RegExp(`^${lastNamePart}`, 'i') }] : [])
+              { firstName: new RegExp(`^${escapeRegex(firstNamePart)}`, 'i') },
+              ...(lastNamePart ? [{ lastName: new RegExp(`^${escapeRegex(lastNamePart)}`, 'i') }] : [])
             ]
           },
-          { firstName: new RegExp(`^${adminTrimmed}`, 'i') }
+          { firstName: new RegExp(`^${escapeRegex(adminTrimmed)}`, 'i') }
         ]
       }).lean().exec();
     }
@@ -146,7 +112,7 @@ export async function POST(req: Request) {
     }
 
     const newTeam = await (TeamModel as any).findOneAndUpdate(
-      { name: new RegExp(`^${teamName}$`, 'i') },
+      { name: new RegExp(`^${escapeRegex(teamName)}$`, 'i') },
       {
         $set: {
           name: teamName,
@@ -184,6 +150,8 @@ export async function POST(req: Request) {
 }
 
 export async function PUT(req: Request) {
+  const auth = await requireAdmin(req);
+  if (!auth.ok) return auth.response;
   try {
     await connectToDatabase();
     const body = await req.json();
@@ -196,7 +164,7 @@ export async function PUT(req: Request) {
 
     const filter = teamId && mongoose.Types.ObjectId.isValid(teamId)
       ? { _id: teamId }
-      : { name: new RegExp(`^${name}$`, 'i') };
+      : { name: new RegExp(`^${escapeRegex(name)}$`, 'i') };
 
     const updateData: any = {};
     if (name) updateData.name = name.trim();
@@ -218,14 +186,14 @@ export async function PUT(req: Request) {
         adminUser = await (UserModel as any).findOne({
           $or: [
             { email: adminTrimmed.toLowerCase() },
-            { email: new RegExp(`^${adminTrimmed.replace(/\s+/g, '')}@`, 'i') },
+            { email: new RegExp(`^${escapeRegex(adminTrimmed.replace(/\s+/g, ''))}@`, 'i') },
             {
               $and: [
-                { firstName: new RegExp(`^${firstNamePart}`, 'i') },
-                ...(lastNamePart ? [{ lastName: new RegExp(`^${lastNamePart}`, 'i') }] : [])
+                { firstName: new RegExp(`^${escapeRegex(firstNamePart)}`, 'i') },
+                ...(lastNamePart ? [{ lastName: new RegExp(`^${escapeRegex(lastNamePart)}`, 'i') }] : [])
               ]
             },
-            { firstName: new RegExp(`^${adminTrimmed}`, 'i') }
+            { firstName: new RegExp(`^${escapeRegex(adminTrimmed)}`, 'i') }
           ]
         }).lean().exec();
       }
@@ -281,6 +249,8 @@ export async function PUT(req: Request) {
 }
 
 export async function DELETE(req: Request) {
+  const auth = await requireAdmin(req);
+  if (!auth.ok) return auth.response;
   try {
     await connectToDatabase();
     const { searchParams } = new URL(req.url);
@@ -293,7 +263,7 @@ export async function DELETE(req: Request) {
 
     const filter = id && mongoose.Types.ObjectId.isValid(id)
       ? { _id: id }
-      : { name: new RegExp(`^${name || id}$`, 'i') };
+      : { name: new RegExp(`^${escapeRegex(name || id || '')}$`, 'i') };
 
     await (TeamModel as any).deleteOne(filter);
     await cacheDel(TEAMS_CACHE_KEY).catch(() => {});

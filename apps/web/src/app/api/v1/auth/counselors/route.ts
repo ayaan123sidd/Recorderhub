@@ -5,11 +5,14 @@ import { cacheGet, cacheSet, cacheDel } from '@/lib/cache';
 import { COUNSELORS_CACHE_KEY, COUNSELORS_CACHE_TTL } from '@/lib/cache-service';
 import mongoose from 'mongoose';
 import bcrypt from 'bcryptjs';
+import { requireSession, requireAdmin } from '@/lib/require-session';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
 
-export async function GET() {
+export async function GET(req: Request) {
+  const auth = await requireSession(req);
+  if (!auth.ok) return auth.response;
   try {
     await connectToDatabase();
 
@@ -17,7 +20,6 @@ export async function GET() {
       (UserModel as any)
         .find({
           role: { $ne: 'SUPER_ADMIN' },
-          email: { $ne: 'superadmin@academically.com' },
         })
         .select('-passwordHash')
         .sort({ createdAt: -1 })
@@ -100,6 +102,8 @@ export async function GET() {
 import { deleteCounselorCascade } from '@/lib/counselor-actions';
 
 export async function DELETE(req: Request) {
+  const auth = await requireAdmin(req);
+  if (!auth.ok) return auth.response;
   try {
     const { searchParams } = new URL(req.url);
     const id = searchParams.get('id');
@@ -108,8 +112,12 @@ export async function DELETE(req: Request) {
       return NextResponse.json({ message: 'Invalid counselor ID provided' }, { status: 400 });
     }
 
-    // Protect super admin account from deletion
-    if (id.toLowerCase() === 'superadmin@academically.com') {
+    await connectToDatabase();
+    const targetQuery = mongoose.Types.ObjectId.isValid(id)
+      ? { _id: id }
+      : { email: id.toLowerCase().trim() };
+    const targetUser = await (UserModel as any).findOne(targetQuery).select('role').lean();
+    if (targetUser && String(targetUser.role || '').toUpperCase() === 'SUPER_ADMIN') {
       return NextResponse.json({ message: 'Super Admin account cannot be deleted' }, { status: 403 });
     }
 
@@ -123,6 +131,8 @@ export async function DELETE(req: Request) {
 }
 
 export async function PUT(req: Request) {
+  const auth = await requireAdmin(req);
+  if (!auth.ok) return auth.response;
   try {
     await connectToDatabase();
     const { searchParams } = new URL(req.url);
@@ -192,6 +202,8 @@ export async function PUT(req: Request) {
 }
 
 export async function PATCH(req: Request) {
+  const auth = await requireAdmin(req);
+  if (!auth.ok) return auth.response;
   try {
     await connectToDatabase();
     const body = await req.json();
@@ -201,8 +213,7 @@ export async function PATCH(req: Request) {
       return NextResponse.json({ message: 'No profile IDs provided for bulk operation' }, { status: 400 });
     }
 
-    // Protect superadmin account from bulk mutation
-    const validIds = ids.filter((id: string) => id && id.toLowerCase() !== 'superadmin@academically.com');
+    const validIds = ids.filter(Boolean);
     if (validIds.length === 0) {
       return NextResponse.json({ message: 'No modifiable profiles selected' }, { status: 400 });
     }
@@ -224,7 +235,7 @@ export async function PATCH(req: Request) {
 
     const queryFilter = {
       $or: orClauses,
-      email: { $ne: 'superadmin@academically.com' },
+      role: { $ne: 'SUPER_ADMIN' },
     };
 
     let updateData: any = {};

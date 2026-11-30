@@ -7,21 +7,7 @@ import { SESSION_COOKIE, signSession, sessionCookieOptions } from '@/lib/session
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
 
-// First-login accounts that get created in the database on first sign-in.
-// Admin accounts are deliberately not listed here: they already exist in the database
-// and must only log in with their own password.
-const DEFAULT_ACCOUNTS: Record<string, { firstName: string; lastName: string; role: string; pass: string }> = {
-  'manager@academically.com': { firstName: 'Sales', lastName: 'Manager', role: 'MANAGER', pass: 'Academically@01' },
-  'sachinnegi@academically.com': { firstName: 'Sachin', lastName: 'Negi', role: 'TEAM_LEAD', pass: 'Academically@01' },
-  'shrishtik@academically.com': { firstName: 'Shrishti', lastName: 'K', role: 'COUNSELOR', pass: 'Academically@01' },
-  'dev@academically.com': { firstName: 'Dev', lastName: 'Admin', role: 'TEAM_LEAD', pass: 'Academically@01' },
-  'rajdeep@academically.com': { firstName: 'Rajdeep', lastName: '', role: 'TEAM_LEAD', pass: 'Academically@01' },
-  'nasreen@academically.com': { firstName: 'Nasreen', lastName: '', role: 'COUNSELOR', pass: 'Academically@01' },
-  'vasantha@academically.com': { firstName: 'Vasantha', lastName: '', role: 'COUNSELOR', pass: 'Academically@01' },
-  'manas@academically.com': { firstName: 'Manas', lastName: 'Vikas', role: 'COUNSELOR', pass: 'Academically@01' },
-};
-
-async function loginResponse(user: any) {
+async function loginResponse(user: any, skipCookie = false) {
   const id = user._id.toString();
   const role = user.role || 'COUNSELOR';
   const token = await signSession({ id, email: user.email, role });
@@ -37,7 +23,11 @@ async function loginResponse(user: any) {
       createdAt: user.createdAt,
     },
   });
-  res.cookies.set(SESSION_COOKIE, token, sessionCookieOptions());
+  // Token-only clients (e.g. Chrome extension logging in as a counselor) must not
+  // overwrite the active admin/manager browser session cookie on localhost / web panel.
+  if (!skipCookie) {
+    res.cookies.set(SESSION_COOKIE, token, sessionCookieOptions());
+  }
   return res;
 }
 
@@ -49,6 +39,10 @@ export async function POST(req: Request) {
     const body = await req.json().catch(() => ({}));
     const email = (body.email || '').trim().toLowerCase();
     const rawPass = (body.pass || body.password || '').trim();
+    const skipCookie =
+      body.tokenOnly === true ||
+      body.client === 'extension' ||
+      req.headers.get('x-client-type') === 'extension';
 
     if (!email || !rawPass) {
       return NextResponse.json(
@@ -86,28 +80,10 @@ export async function POST(req: Request) {
       }
 
       if (!isMatch) return invalidCredentials();
-      return await loginResponse(user);
+      return await loginResponse(user, skipCookie);
     }
 
-    // 2. User not in database yet - check pre-configured organization accounts
-    const defaultAcc = DEFAULT_ACCOUNTS[email];
-    if (defaultAcc) {
-      if (rawPass !== defaultAcc.pass) return invalidCredentials();
-
-      const salt = await bcrypt.genSalt(10);
-      const passwordHash = await bcrypt.hash(defaultAcc.pass, salt);
-      const createdUser = await (UserModel as any).create({
-        email,
-        firstName: defaultAcc.firstName,
-        lastName: defaultAcc.lastName,
-        role: defaultAcc.role,
-        passwordHash,
-        isActive: true,
-      });
-      return await loginResponse(createdUser);
-    }
-
-    // 3. User email not recognized
+    // 2. User not found in database
     return invalidCredentials();
   } catch (err: any) {
     console.error('Login error:', err);

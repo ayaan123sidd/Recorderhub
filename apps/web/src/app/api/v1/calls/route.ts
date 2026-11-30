@@ -3,6 +3,7 @@ import {
   getCallsWithCache,
   rebuildCallsCache,
   formatPhoneNumber,
+  normalizeCallContactFields,
   patchCallInCache,
   updateCallsCacheWithNewBatch,
   revalidateCallsCacheInBackground,
@@ -17,6 +18,7 @@ import { DeleteObjectCommand } from '@aws-sdk/client-s3';
 import { buildDateMongoFilter } from '@/lib/date-range';
 import { buildCallSearchOrClauses } from '@/lib/call-search';
 import mongoose from 'mongoose';
+import { requireSession, requireAdmin } from '@/lib/require-session';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -33,6 +35,8 @@ export async function OPTIONS() {
 }
 
 export async function GET(req: Request) {
+  const auth = await requireSession(req);
+  if (!auth.ok) return auth.response;
   try {
     const { searchParams } = new URL(req.url);
     const page = Math.max(1, parseInt(searchParams.get('page') || '1', 10));
@@ -253,8 +257,8 @@ export async function GET(req: Request) {
       andConditions.push({
         $or: [
           { recordingStatus: { $in: ['COMPLETED', 'PENDING_UPLOAD'] } },
-          { s3Key: { $exists: true, $ne: '' } },
-          { audioUrl: { $exists: true, $ne: '' } },
+          { s3Key: { $type: 'string', $ne: '' } },
+          { audioUrl: { $type: 'string', $ne: '' } },
         ],
       });
     }
@@ -462,6 +466,7 @@ export async function GET(req: Request) {
                   counselorEmail: 1,
                   leadName: 1,
                   recordingStatus: 1,
+                  diagnosticReason: 1,
                   s3Key: 1,
                   audioUrl: 1,
                   notes: 1,
@@ -516,11 +521,14 @@ export async function GET(req: Request) {
     };
 
     const formattedCalls = (facetResult?.calls || []).map((c: any) => {
-      const formattedPhone = formatPhoneNumber(c.phoneNumber || c.phoneNumberMasked || '');
-      if (formattedPhone) {
-        c.phoneNumber = formattedPhone;
-        c.phoneNumberMasked = formattedPhone;
-      }
+      const normalized = normalizeCallContactFields(
+        c.phoneNumber || c.phoneNumberMasked || '',
+        c.leadName || c.name || '',
+        c.crmLeadName,
+      );
+      c.phoneNumber = normalized.phoneNumber;
+      c.phoneNumberMasked = normalized.phoneNumberMasked;
+      c.leadName = normalized.leadName;
       const isAns = (c.status || 'ANSWERED').toUpperCase() === 'ANSWERED';
       if (!isAns) {
         c.durationSeconds = 0;
@@ -577,15 +585,18 @@ export async function GET(req: Request) {
  * POST /api/v1/calls - Manually add a call log (Super Admin)
  */
 export async function POST(req: Request) {
+  const auth = await requireSession(req);
+  if (!auth.ok) return auth.response;
   try {
     await connectToDatabase();
     const body = await req.json().catch(() => ({}));
 
     const rawPhone = (body.phoneNumber || body.phone || body.phoneNumberMasked || '').trim();
     const channel = (body.channel || 'CELLULAR').toUpperCase();
-    const formattedPhone = channel === 'WHATSAPP' ? rawPhone : (formatPhoneNumber(rawPhone) || rawPhone || '+91 99361 67436');
+    const normalized = normalizeCallContactFields(rawPhone, body.leadName || body.name);
+    const formattedPhone = normalized.phoneNumber || (channel === 'CELLULAR' ? '+91 99361 67436' : '');
     const agentName = (body.agentName || body.counselorName || 'Counselor Agent').trim();
-    const leadName = (body.leadName || body.name || formattedPhone).trim();
+    const leadName = normalized.leadName;
     const direction = (body.direction || 'OUTGOING').toUpperCase();
     const status = (body.status || 'ANSWERED').toUpperCase();
     const durationSeconds = status === 'ANSWERED' ? Math.max(0, Number(body.durationSeconds || 0)) : 0;
@@ -637,6 +648,8 @@ export async function POST(req: Request) {
  * PUT /api/v1/calls - Edit any call log & edit any phone number (Super Admin)
  */
 export async function PUT(req: Request) {
+  const auth = await requireSession(req);
+  if (!auth.ok) return auth.response;
   try {
     await connectToDatabase();
     const { searchParams } = new URL(req.url);
@@ -724,6 +737,8 @@ export async function PUT(req: Request) {
  * DELETE /api/v1/calls - Delete any call log & associated S3 audio (Super Admin)
  */
 export async function DELETE(req: Request) {
+  const auth = await requireAdmin(req);
+  if (!auth.ok) return auth.response;
   try {
     await connectToDatabase();
     const { searchParams } = new URL(req.url);

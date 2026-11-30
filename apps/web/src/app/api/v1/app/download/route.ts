@@ -23,10 +23,29 @@ export async function GET(req: Request) {
       return NextResponse.json({ message: 'No APK release found' }, { status: 404 });
     }
 
-    // If s3Key exists, redirect to freshly generated presigned S3 URL
+    // If s3Key exists, stream directly when using local S3_ENDPOINT (MinIO), otherwise redirect to AWS S3 presigned URL
     if (release.s3Key) {
       const s3Info = getS3Client();
       if (s3Info) {
+        if (process.env.S3_ENDPOINT) {
+          const obj = await s3Info.client.send(
+            new GetObjectCommand({
+              Bucket: s3Info.bucket,
+              Key: release.s3Key,
+            })
+          );
+          if (obj.Body) {
+            const bytes = await obj.Body.transformToByteArray();
+            return new NextResponse(Buffer.from(bytes), {
+              status: 200,
+              headers: {
+                'Content-Type': 'application/vnd.android.package-archive',
+                'Content-Disposition': `attachment; filename="RecordHub-v${release.versionName || release.versionCode}.apk"`,
+                'Content-Length': String(bytes.byteLength),
+              },
+            });
+          }
+        }
         const { getSignedUrl } = await import('@aws-sdk/s3-request-presigner');
         const presignedUrl = await getSignedUrl(
           s3Info.client,

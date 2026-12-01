@@ -6,14 +6,14 @@ import { ListObjectsV2Command } from '@aws-sdk/client-s3';
 import { cacheGet, cacheSet } from '@/lib/cache';
 import { patchCallInCache } from '@/lib/cache-service';
 import { requireAdmin } from '@/lib/require-session';
-import { parseRecordingTimestamp } from '@/lib/recording-complete';
+import { getStoredRecordingId } from '@/lib/recording-complete';
+import { scheduleCallCrmVerification } from '@/lib/pharmlly-service';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
 
 const RECONCILE_LOCK_KEY = 'lock:recordings:reconcile';
 const RECONCILE_LOCK_TTL = 1800; // 30 minutes throttle
-const parseTimestamp = parseRecordingTimestamp;
 
 export async function GET(req: Request) {
   return POST(req);
@@ -43,14 +43,8 @@ export async function POST(req: Request) {
     // 2. First check if any calls actually need reconciliation (Fast indexed query)
     const pendingCalls = await (CallModel as any)
       .find({
-        status: 'ANSWERED',
-        durationSeconds: { $gt: 0 },
-        $or: [
-          { recordingStatus: { $in: ['PENDING_UPLOAD', 'PENDING', 'NONE'] } },
-          { audioUrl: { $exists: false } },
-          { s3Key: { $exists: false } },
-          { audioUrl: '' }
-        ]
+        s3Key: { $type: 'string', $ne: '' },
+        recordingStatus: { $ne: 'COMPLETED' },
       })
       .sort({ startTime: -1 })
       .limit(300)
@@ -82,88 +76,45 @@ export async function POST(req: Request) {
 
     let reconciledCount = 0;
     const details: any[] = [];
+    const reconciledCalls: any[] = [];
 
-    // 3. Match S3 objects against pending calls in memory O(M * N) where M <= 500, N <= 300
+    const keyCounts = await (CallModel as any).aggregate([
+      { $match: { s3Key: { $in: pendingCalls.map((call: any) => call.s3Key) } } },
+      { $group: { _id: '$s3Key', count: { $sum: 1 } } },
+    ]);
+    const uniqueKeys = new Set(keyCounts.filter((row: any) => row.count === 1).map((row: any) => row._id));
+    const pendingByKey = new Map<string, any>(pendingCalls
+      .filter((call: any) => uniqueKeys.has(call.s3Key))
+      .map((call: any) => [call.s3Key, call]));
+
     for (const obj of objects) {
-      const s3Key = obj.Key;
-      if (!s3Key || s3Key.endsWith('/')) continue;
+      if (!obj.Key || !obj.Size) continue;
+      const call = pendingByKey.get(obj.Key);
+      if (!call) continue;
 
-      const fileName = s3Key.split('/').pop() || '';
-      const baseName = fileName.replace(/\.[^/.]+$/, '');
-      const targetDate = parseTimestamp(fileName);
+      const recordingId = getStoredRecordingId(call.audioUrl) || obj.Key.split('/').pop()!.replace(/\.[^/.]+$/, '');
+      const audioUrl = `/api/v1/recordings/${recordingId}/audio`;
+      const update = { recordingStatus: 'COMPLETED', s3Key: obj.Key, audioUrl };
+      const result = await (CallModel as any).updateOne(
+        { _id: call._id, s3Key: obj.Key, recordingStatus: { $ne: 'COMPLETED' } },
+        { $set: update },
+      );
+      if (!result.modifiedCount) continue;
 
-      const parts = baseName.split('_');
-      let cleanPhone = '';
-      for (const p of parts) {
-        const d = p.replace(/\D/g, '');
-        if (d.length === 10) {
-          cleanPhone = d;
-          break;
-        }
-      }
-
-      if (!cleanPhone) {
-        const allDigits = baseName.replace(/\D/g, '');
-        if (allDigits.length >= 10) {
-          cleanPhone = allDigits.slice(-10);
-        }
-      }
-
-      if (!cleanPhone) continue;
-
-      const audioUrl = `/api/v1/recordings/${baseName}/audio`;
-      const isWaRecording = baseName.startsWith('WA_') || s3Key.includes('/WA_');
-
-      // Find matching call from pending calls in-memory
-      const matchingCall = pendingCalls.find((c: any) => {
-        const callPhone = (c.phoneNumber || '').replace(/\D/g, '');
-        if (!callPhone.endsWith(cleanPhone)) return false;
-
-        const callIsWa = (c.channel || '').toUpperCase() === 'WHATSAPP' ||
-                         (c.channel || '').toUpperCase() === 'WHATSAPP_WEB' ||
-                         (c.disposition || '').toLowerCase().includes('whatsapp') ||
-                         (c.idempotencyKey || '').startsWith('WA_');
-        if (isWaRecording !== callIsWa) return false;
-
-        if (targetDate && c.startTime) {
-          const callTime = new Date(c.startTime).getTime();
-          const diffMs = Math.abs(callTime - targetDate.getTime());
-          if (diffMs > 300000) return false; // ±5 minutes
-        }
-
-        return true;
+      await patchCallInCache(call._id.toString(), update).catch(() => {});
+      reconciledCount++;
+      reconciledCalls.push(call);
+      details.push({
+        phone: call.phoneNumber,
+        callId: call.idempotencyKey || call._id,
+        s3Key: obj.Key,
+        audioUrl,
       });
-
-      if (matchingCall) {
-        await (CallModel as any).updateOne(
-          { _id: matchingCall._id },
-          {
-            $set: {
-              recordingStatus: 'COMPLETED',
-              s3Key: s3Key,
-              audioUrl: audioUrl,
-            },
-          }
-        );
-
-        await patchCallInCache(matchingCall._id.toString(), {
-          recordingStatus: 'COMPLETED',
-          s3Key: s3Key,
-          audioUrl: audioUrl,
-        }).catch(() => {});
-
-        reconciledCount++;
-        details.push({
-          phone: matchingCall.phoneNumber,
-          callId: matchingCall.idempotencyKey || matchingCall._id,
-          s3Key,
-          audioUrl,
-        });
-      }
     }
 
     // Set throttle lock
     await cacheSet(RECONCILE_LOCK_KEY, true, RECONCILE_LOCK_TTL);
+    await scheduleCallCrmVerification(reconciledCalls);
 
     return NextResponse.json({
       success: true,

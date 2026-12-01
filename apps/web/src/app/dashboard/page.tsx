@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { Navigation, useUserRole } from '@/components/Navigation';
 import { UserProfileMenu } from '@/components/UserProfileMenu';
+import { getCallDirection } from '@/lib/call-contact';
 import * as XLSX from 'xlsx';
 import { 
   Download, 
@@ -114,7 +115,8 @@ export default function RecorderHubDashboard() {
   const summaryAbortRef = React.useRef<AbortController | null>(null);
   const [summaryData, setSummaryData] = useState<any | null>(null);
 
-  const fetchSummary = async () => {
+  const fetchSummary = async (background = false) => {
+    if (background && summaryAbortRef.current) return;
     summaryAbortRef.current?.abort();
     const controller = new AbortController();
     summaryAbortRef.current = controller;
@@ -158,6 +160,8 @@ export default function RecorderHubDashboard() {
     } catch (err: any) {
       if (err?.name === 'AbortError') return;
       console.error('Error fetching dashboard summary:', err);
+    } finally {
+      if (summaryAbortRef.current === controller) summaryAbortRef.current = null;
     }
   };
 
@@ -166,13 +170,16 @@ export default function RecorderHubDashboard() {
     isFetchingCallsRef.current = true;
     try {
       if (calls.length === 0) setLoading(true);
-      const res = await fetch('/api/v1/calls?limit=1000', {
+      const res = await fetch('/api/v1/calls?limit=500&rowsOnly=true', {
         cache: 'no-store',
       });
       if (res.ok) {
         const data = await res.json();
-        const apiCalls = Array.isArray(data) ? data : data.calls || [];
-        setCalls(apiCalls);
+        if (Array.isArray(data)) {
+          setCalls(data);
+        } else if (Array.isArray(data?.calls) && data.stats !== null) {
+          setCalls(data.calls);
+        }
       }
     } catch (err) {
       console.error('Error fetching live dashboard calls:', err);
@@ -250,16 +257,23 @@ export default function RecorderHubDashboard() {
     fetchCounselors();
     fetchTeams();
     fetchRecentActivities();
-    const interval = setInterval(() => {
-      if (typeof document !== 'undefined' && !document.hidden && document.visibilityState === 'visible') {
-        fetchSummary();
-        fetchCalls();
-        fetchRecentActivities();
+    const refreshCalls = () => {
+      if (document.visibilityState === 'visible') {
+        void fetchSummary(true);
+        void fetchCalls();
       }
+    };
+    const callsInterval = setInterval(refreshCalls, 10000);
+    document.addEventListener('visibilitychange', refreshCalls);
+    const activityInterval = setInterval(() => {
+      if (document.visibilityState === 'visible') void fetchRecentActivities();
     }, 30000);
     return () => {
-      clearInterval(interval);
+      clearInterval(callsInterval);
+      clearInterval(activityInterval);
+      document.removeEventListener('visibilitychange', refreshCalls);
       summaryAbortRef.current?.abort();
+      summaryAbortRef.current = null;
     };
   }, [dateRange, customStartDate, customEndDate, salesRepFilter, teamFilter, isAdmin, isSuperAdmin]);
 
@@ -773,8 +787,8 @@ export default function RecorderHubDashboard() {
   });
 
   const totalCallsCount = summaryData ? summaryData.totalCalls : validCalls.length;
-  const outboundCount = summaryData ? summaryData.outboundCalls : validCalls.filter((c) => (c?.direction || '').toUpperCase() === 'OUTGOING' || (c?.direction || '').toUpperCase() === 'OUTBOUND').length;
-  const inboundCount = summaryData ? summaryData.inboundCalls : validCalls.filter((c) => (c?.direction || '').toUpperCase() === 'INCOMING' || (c?.direction || '').toUpperCase() === 'INBOUND').length;
+  const outboundCount = summaryData ? summaryData.outboundCalls : validCalls.filter((c) => getCallDirection(c.direction) === 'OUTGOING').length;
+  const inboundCount = summaryData ? summaryData.inboundCalls : validCalls.filter((c) => getCallDirection(c.direction) === 'INCOMING').length;
   const answeredCount = summaryData ? summaryData.answeredCalls : validCalls.filter((c) => (c?.status || '').toUpperCase() === 'ANSWERED').length;
   const internationalSimCount = summaryData
     ? (summaryData.internationalSimCalls || 0)
@@ -787,13 +801,13 @@ export default function RecorderHubDashboard() {
 
   const outboundSeconds = summaryData ? summaryData.outboundDuration : validCalls.reduce((sum, c) => {
     const isAns = (c?.status || 'ANSWERED').toUpperCase() === 'ANSWERED';
-    const isOut = (c?.direction || '').toUpperCase() === 'OUTGOING' || (c?.direction || '').toUpperCase() === 'OUTBOUND';
+    const isOut = getCallDirection(c.direction) === 'OUTGOING';
     return sum + (isAns && isOut ? (c?.durationSeconds || 0) : 0);
   }, 0);
 
   const inboundSeconds = summaryData ? summaryData.inboundDuration : validCalls.reduce((sum, c) => {
     const isAns = (c?.status || 'ANSWERED').toUpperCase() === 'ANSWERED';
-    const isIn = (c?.direction || '').toUpperCase() === 'INCOMING' || (c?.direction || '').toUpperCase() === 'INBOUND';
+    const isIn = getCallDirection(c.direction) === 'INCOMING';
     return sum + (isAns && isIn ? (c?.durationSeconds || 0) : 0);
   }, 0);
 

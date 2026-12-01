@@ -3,7 +3,7 @@
 import React, { useState, useEffect, Suspense, useMemo, useRef } from 'react';
 import { Navigation, useUserRole } from '@/components/Navigation';
 import { UserProfileMenu } from '@/components/UserProfileMenu';
-import { normalizeCallContactFields } from '@/lib/call-contact';
+import { getCallDirection, normalizeCallContactFields } from '@/lib/call-contact';
 import { useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import {
@@ -287,6 +287,7 @@ function AudioCell({ call, idx, canListen = true }: { call: any; idx: number; ca
 function SalestrailCallsInner() {
   const { role, email: userEmail, isSuperAdmin, isAdmin, isManager, isTeamLead: rawIsTeamLead, isCounselor: rawIsCounselor } = useUserRole();
   const canVerifyCrm = isSuperAdmin || isAdmin || isManager;
+  const showCounselorNumber = canVerifyCrm;
   const { currentCall, isPlayerVisible } = useAudioPlayer();
   const searchParams = useSearchParams();
   const isRecordingsOnly = searchParams.get('filter') === 'recordings';
@@ -313,8 +314,8 @@ function SalestrailCallsInner() {
   const [callFormAgent, setCallFormAgent] = useState('');
   const [callFormLead, setCallFormLead] = useState('');
   const [callFormPhone, setCallFormPhone] = useState('');
-  const [callFormChannel, setCallFormChannel] = useState<'CELLULAR' | 'WHATSAPP'>('CELLULAR');
-  const [callFormDirection, setCallFormDirection] = useState<'OUTGOING' | 'INCOMING'>('OUTGOING');
+  const [callFormChannel, setCallFormChannel] = useState<'CELLULAR' | 'WHATSAPP' | 'WHATSAPP_WEB'>('CELLULAR');
+  const [callFormDirection, setCallFormDirection] = useState<'OUTGOING' | 'INCOMING' | ''>('OUTGOING');
   const [callFormStatus, setCallFormStatus] = useState<'ANSWERED' | 'UNANSWERED' | 'MISSED' | 'REJECTED'>('ANSWERED');
   const [callFormDurationMin, setCallFormDurationMin] = useState('0');
   const [callFormDurationSec, setCallFormDurationSec] = useState('0');
@@ -406,8 +407,9 @@ function SalestrailCallsInner() {
     setCallFormAgent(resolveCounselorName(call));
     setCallFormLead(call.leadName || call.name || '');
     setCallFormPhone(call.phoneNumber || call.phoneNumberMasked || call.phone || '');
-    setCallFormChannel((call.channel || '').toUpperCase() === 'WHATSAPP' ? 'WHATSAPP' : 'CELLULAR');
-    setCallFormDirection((call.direction || '').toUpperCase() === 'INCOMING' ? 'INCOMING' : 'OUTGOING');
+    const channel = (call.channel || '').toUpperCase();
+    setCallFormChannel(channel === 'WHATSAPP' || channel === 'WHATSAPP_WEB' ? channel : 'CELLULAR');
+    setCallFormDirection(getCallDirection(call.direction) || '');
     setCallFormStatus((call.status || 'ANSWERED').toUpperCase() as any);
     setCallFormDurationMin(mins.toString());
     setCallFormDurationSec(secs.toString());
@@ -435,7 +437,9 @@ function SalestrailCallsInner() {
         leadName: callFormLead.trim(),
         phoneNumber: callFormPhone.trim(),
         channel: callFormChannel,
-        direction: callFormDirection,
+        ...(callFormDirection && getCallDirection(callBeingEdited.direction) !== callFormDirection
+          ? { direction: callFormDirection }
+          : {}),
         status: callFormStatus,
         durationSeconds: durSec,
         startTime: callFormStartTime ? new Date(callFormStartTime).toISOString() : undefined,
@@ -625,6 +629,10 @@ function SalestrailCallsInner() {
   const isFetchingTeamsRef = useRef(false);
   const latestRequestIdRef = useRef(0);
   const activeAbortControllerRef = useRef<AbortController | null>(null);
+  const crmAbortControllerRef = useRef<AbortController | null>(null);
+  const currentViewRef = useRef('');
+  const lastStatsRefreshRef = useRef(0);
+  const crmAttemptsRef = useRef(new Map<string, number>());
   const allKnownCounselorsRef = useRef<Set<string>>(new Set());
 
   // Synchronously keep active filters up to date on every render to eliminate stale closures
@@ -665,8 +673,10 @@ function SalestrailCallsInner() {
     targetPage?: number,
     targetPageSize?: number,
     targetSortField?: SortField,
-    targetSortOrder?: SortOrder
+    targetSortOrder?: SortOrder,
+    background = false
   ) => {
+    if (background && activeAbortControllerRef.current) return;
     const currentFilters = filtersRef.current;
     const pageToFetch = targetPage ?? currentFilters.currentPage;
     const sizeToFetch = targetPageSize ?? currentFilters.pageSize;
@@ -682,7 +692,7 @@ function SalestrailCallsInner() {
     activeAbortControllerRef.current = abortController;
 
     try {
-      setLoading(true);
+      if (!background) setLoading(true);
       const params = new URLSearchParams({
         page: pageToFetch.toString(),
         pageSize: sizeToFetch.toString(),
@@ -741,6 +751,17 @@ function SalestrailCallsInner() {
         params.set('team', currentFilters.subFilter);
       }
 
+      const view = params.toString();
+      if (view !== currentViewRef.current) {
+        currentViewRef.current = view;
+        lastStatsRefreshRef.current = 0;
+        crmAbortControllerRef.current?.abort();
+        crmAbortControllerRef.current = null;
+      }
+      if (background && Date.now() - lastStatsRefreshRef.current < 30_000) {
+        params.set('rowsOnly', 'true');
+      }
+
       const res = await fetch(`/api/v1/calls?${params.toString()}`, {
         cache: 'no-store',
         signal: abortController.signal,
@@ -751,16 +772,20 @@ function SalestrailCallsInner() {
         // Discard stale responses if a newer request was dispatched
         if (requestId !== latestRequestIdRef.current) return;
 
-        if (data && data.calls) {
+        if (Array.isArray(data?.calls) && data.stats !== null) {
           setCallsList(data.calls || []);
           if (data.stats) {
             setServerStats(data.stats);
+            lastStatsRefreshRef.current = Date.now();
           }
           if (typeof data.totalRecords === 'number') {
             setTotalRecords(data.totalRecords);
           }
           if (typeof data.totalPages === 'number') {
             setTotalPages(data.totalPages);
+          }
+          if (canVerifyCrm) {
+            void verifyDisplayedCalls(data.calls, requestId);
           }
         } else if (Array.isArray(data)) {
           setCallsList(data);
@@ -773,8 +798,68 @@ function SalestrailCallsInner() {
       console.error('Error fetching live calls:', err);
     } finally {
       if (requestId === latestRequestIdRef.current) {
+        activeAbortControllerRef.current = null;
         setLoading(false);
       }
+    }
+  };
+
+  const verifyDisplayedCalls = async (calls: any[], requestId: number) => {
+    if (crmAbortControllerRef.current) return;
+    const now = Date.now();
+    const attempts = crmAttemptsRef.current;
+    for (const [key, retryAfter] of attempts) {
+      if (retryAfter <= now) attempts.delete(key);
+    }
+    // New records already have a server-side lookup in progress.
+    const pending = calls
+      .filter((call) => call._id && call.phoneNumber && !call.crmVerificationCurrent &&
+        (!call.createdAt || now - new Date(call.createdAt).getTime() >= 15_000))
+      .map((call) => ({ id: String(call._id), phoneNumber: call.phoneNumber }))
+      .filter(({ id, phoneNumber }) => !attempts.has(`${id}:${phoneNumber}`));
+    if (pending.length === 0) return;
+
+    const controller = new AbortController();
+    const { signal } = controller;
+    crmAbortControllerRef.current = controller;
+
+    try {
+      for (let i = 0; i < pending.length && !signal.aborted; i += 10) {
+        const batch = pending.slice(i, i + 10);
+        const phoneById = new Map(batch.map(({ id, phoneNumber }) => [id, phoneNumber]));
+        for (const { id, phoneNumber } of batch) {
+          attempts.set(`${id}:${phoneNumber}`, Date.now() + 60_000);
+        }
+        const res = await fetch('/api/v1/crm/verify-calls', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ callIds: batch.map(({ id }) => id) }),
+          signal,
+        });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (signal.aborted) return;
+        const byId = new Map<string, any>(data.calls.map(({ id, ...fields }: any) => [id, fields]));
+        if (byId.size === 0) continue;
+        setCallsList((current) => current.map((call) => {
+          const id = String(call._id);
+          const update = phoneById.get(id) === call.phoneNumber ? byId.get(id) : undefined;
+          return update ? { ...call, ...update, crmVerificationCurrent: true } : call;
+        }));
+        if (requestId === latestRequestIdRef.current) {
+          const matched = [...byId.values()].filter((call) => call.isCrmLead === true).length;
+          setServerStats((current) => ({
+            ...current,
+            verifiedLeadsCount: current.verifiedLeadsCount + matched,
+            nonCrmCount: current.nonCrmCount + byId.size - matched,
+            unverifiedCrmCount: Math.max(0, current.unverifiedCrmCount - byId.size),
+          }));
+        }
+      }
+    } catch (err) {
+      if (!signal.aborted) console.error('Error verifying displayed calls with Pharmlly:', err);
+    } finally {
+      if (crmAbortControllerRef.current === controller) crmAbortControllerRef.current = null;
     }
   };
 
@@ -798,12 +883,6 @@ function SalestrailCallsInner() {
     fetchProvisionedCounselors();
     fetchTeams();
 
-    const interval = setInterval(() => {
-      if (typeof document !== 'undefined' && !document.hidden && document.visibilityState === 'visible') {
-        fetchCalls();
-      }
-    }, 5000); // 5s live polling for real-time WhatsApp Web call status
-
     const handleGlobalPlay = (e: Event) => {
       const target = e.target as HTMLAudioElement;
       if (target && target.tagName === 'AUDIO') {
@@ -821,12 +900,29 @@ function SalestrailCallsInner() {
     }
 
     return () => {
-      clearInterval(interval);
+      activeAbortControllerRef.current?.abort();
+      crmAbortControllerRef.current?.abort();
+      activeAbortControllerRef.current = null;
+      crmAbortControllerRef.current = null;
       if (typeof document !== 'undefined') {
         document.removeEventListener('play', handleGlobalPlay, true);
       }
     };
   }, []);
+
+  useEffect(() => {
+    const refresh = () => {
+      if (document.visibilityState === 'visible') {
+        void fetchCalls(undefined, undefined, undefined, undefined, true);
+      }
+    };
+    const interval = setInterval(refresh, 5000);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', refresh);
+    };
+  }, [canVerifyCrm, counselorsList]);
 
   const handleAssignCounselor = async (deviceId: string, newCounselorName: string) => {
     if (!deviceId || !newCounselorName) return;
@@ -851,41 +947,37 @@ function SalestrailCallsInner() {
     }
   };
 
-  const resolveCounselorName = (call: any) => {
-    // 1. Match by counselor email in counselorsList directory
+  const resolveCounselorProfile = (call: any) => {
+    const userId = String(call.userId || '');
+    const byId = userId && counselorsList.find((user) => String(user._id || user.id || '') === userId);
+    if (byId) return byId;
+
     const callEmail = (call.counselorEmail || call.email || '').toLowerCase().trim();
-    if (callEmail && counselorsList.length > 0) {
-      const user = counselorsList.find((u) => (u.email || '').toLowerCase().trim() === callEmail);
-      if (user) {
-        const fullName = `${(user.firstName || '').trim()} ${(user.lastName || '').trim()}`.replace(/\s+/g, ' ').trim();
-        if (fullName) return fullName;
-      }
+    if (callEmail) {
+      return counselorsList.find((user) => (user.email || '').toLowerCase().trim() === callEmail);
     }
 
-    // 2. Match device ID or agent name alias with directory email
-    if (counselorsList.length > 0) {
-      const rawName = (call.agentName || call.counselorName || '').toLowerCase().replace(/\s+/g, ' ').trim();
-      if (rawName && rawName !== 'counselor agent' && rawName !== 'counselor') {
-        const user = counselorsList.find((u) => {
-          const prefix = u.email ? u.email.split('@')[0].toLowerCase().trim() : '';
-          const fName = (u.firstName || '').toLowerCase().trim();
-          const fullName = `${(u.firstName || '').trim()} ${(u.lastName || '').trim()}`.toLowerCase().replace(/\s+/g, ' ').trim();
-          if (fullName && rawName === fullName) return true;
-          if (prefix && rawName === prefix) return true;
-          if (fName && !u.lastName && rawName === fName) return true;
-          return false;
-        });
-        if (user) {
-          const fullName = `${(user.firstName || '').trim()} ${(user.lastName || '').trim()}`.replace(/\s+/g, ' ').trim();
-          if (fullName) return fullName;
-        }
-      }
+    const rawName = (call.agentName || call.counselorName || '').toLowerCase().replace(/\s+/g, ' ').trim();
+    if (!rawName || rawName === 'counselor agent' || rawName === 'counselor') return undefined;
+    const matches = counselorsList.filter((user) => {
+      const name = `${user.firstName || ''} ${user.lastName || ''}`.toLowerCase().replace(/\s+/g, ' ').trim();
+      const alias = (user.email || '').split('@')[0].toLowerCase().trim();
+      return rawName === name || rawName === alias;
+    });
+    if (matches.length === 1) return matches[0];
+  };
+
+  const resolveCounselorName = (call: any, profile = resolveCounselorProfile(call)) => {
+    if (profile) {
+      const fullName = `${profile.firstName || ''} ${profile.lastName || ''}`.replace(/\s+/g, ' ').trim();
+      if (fullName) return fullName;
     }
 
     const rawName = (call.agentName || call.counselorName || call.userName || call.user || '').replace(/\s+/g, ' ').trim();
     if (rawName && rawName !== 'Counselor Agent' && rawName !== 'Counselor' && !rawName.startsWith('ANDROID-')) {
       return rawName;
     }
+    const callEmail = (call.counselorEmail || call.email || '').toLowerCase().trim();
     if (callEmail) {
       const prefix = callEmail.split('@')[0];
       return prefix.replace(/[._]/g, ' ').replace(/\b\w/g, (l: string) => l.toUpperCase());
@@ -1272,7 +1364,7 @@ function SalestrailCallsInner() {
       fetchCalls(currentPage, pageSize, sortField, sortOrder);
     }, 250);
     return () => clearTimeout(timer);
-  }, [searchQuery, dateRange, customStartDate, customEndDate, repCategory, subFilter, isRecordingsOnly, anomalyFilter, currentPage, pageSize, counselorsList]);
+  }, [searchQuery, dateRange, customStartDate, customEndDate, repCategory, subFilter, isRecordingsOnly, anomalyFilter, currentPage, pageSize, counselorsList, canVerifyCrm]);
 
   const handleSort = (field: SortField) => {
     const newOrder = sortField === field ? (sortOrder === 'asc' ? 'desc' : 'asc') : (field === 'startTime' || field === 'duration' ? 'desc' : 'asc');
@@ -1394,13 +1486,14 @@ function SalestrailCallsInner() {
           c.leadName || c.name || '',
           c.crmLeadName
         );
+        const direction = getCallDirection(c.direction);
         return [
           resolveCounselorName(c),
           normalizedCsvContact.phoneNumber || 'Unknown',
           normalizedCsvContact.leadName,
           isWaWeb ? 'WhatsApp Web' : (isWa ? 'WhatsApp' : 'SIM'),
           c.startTime ? new Date(c.startTime).toLocaleString() : '',
-          c.direction || 'Outbound',
+          direction === 'INCOMING' ? 'Inbound' : direction === 'OUTGOING' ? 'Outbound' : 'Unknown',
           isAns ? 'Answered' : 'Unanswered',
           durSec > 0 ? `${Math.floor(durSec / 60)}m:${durSec % 60}s` : '0s',
         ];
@@ -1721,7 +1814,7 @@ function SalestrailCallsInner() {
                 onClick={handleVerifyPastWeekCalls}
                 disabled={isVerifyingWeek}
                 className="flex items-center space-x-2 bg-indigo-50 border border-indigo-200 hover:bg-indigo-100 text-indigo-700 font-semibold px-4 py-2.5 rounded-xl text-xs shadow-xs transition-all cursor-pointer disabled:opacity-50"
-                title="Scan and verify calls from the past 7 days against Pharmlly CRM to detect genuine leads vs friend/personal calls"
+                title="Check unverified calls from the past 7 days in Pharmlly"
               >
                 <RefreshCw className={`w-4 h-4 ${isVerifyingWeek ? 'animate-spin text-indigo-600' : 'text-indigo-500'}`} />
                 <span>{isVerifyingWeek ? 'Verifying 1-Week...' : 'Verify 1-Week CRM Leads'}</span>
@@ -1800,10 +1893,10 @@ function SalestrailCallsInner() {
                 ? 'bg-amber-600 text-white border-amber-600 shadow-xs'
                 : 'bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100'
                 }`}
-              title="Show calls to unregistered numbers not found in Pharmlly CRM (suspected personal or friend calls)"
+              title="Show calls with a confirmed no-match result from Pharmlly CRM"
             >
               <AlertTriangle className="w-3.5 h-3.5" />
-              <span>Non-CRM (Suspected Friends) ({callStats.nonCrmCount ?? 0})</span>
+              <span>Non-CRM ({callStats.nonCrmCount ?? 0})</span>
             </button>
 
             <button
@@ -1900,9 +1993,10 @@ function SalestrailCallsInner() {
             <table className="w-full text-left text-xs text-slate-800 whitespace-nowrap">
               <thead className="bg-white text-slate-900 font-extrabold border-b border-slate-200">
                 <tr>
-                  {renderSortHeader('user', 'User', 'pl-6')}
-                  {renderSortHeader('phone', 'Phone Number')}
-                  {renderSortHeader('name', 'Name')}
+                  {renderSortHeader('user', 'Counselor Name', 'pl-6')}
+                  {showCounselorNumber && <th className="p-4 text-center">Counselor Number</th>}
+                  {renderSortHeader('name', 'Client Name')}
+                  {renderSortHeader('phone', 'Client Number')}
                   {renderSortHeader('type', 'Type')}
                   {renderSortHeader('startTime', 'Call Time')}
                   {renderSortHeader('direction', 'Direction')}
@@ -1919,7 +2013,7 @@ function SalestrailCallsInner() {
               <tbody className="divide-y divide-slate-100 font-medium">
                 {paginatedCalls.length === 0 ? (
                   <tr>
-                    <td colSpan={isSuperAdmin ? 10 : 9} className="p-12 text-center text-slate-500 font-medium">
+                    <td colSpan={9 + Number(isSuperAdmin) + Number(showCounselorNumber)} className="p-12 text-center text-slate-500 font-medium">
                       {loading ? (
                         <div className="flex items-center justify-center space-x-2">
                           <RefreshCw className="w-4 h-4 animate-spin text-rose-500" />
@@ -1933,7 +2027,7 @@ function SalestrailCallsInner() {
                           <div className="text-center">
                             <h3 className="text-sm font-bold text-slate-800">No Verified CRM Leads Found</h3>
                             <p className="text-xs text-slate-500 max-w-md mt-1">
-                              Calls must be scanned against your Pharmlly CRM to verify dialed numbers against real leads.
+                              Calls with a confirmed Pharmlly match will appear here.
                             </p>
                           </div>
                           {canVerifyCrm && (
@@ -1955,7 +2049,7 @@ function SalestrailCallsInner() {
                           <div className="text-center">
                             <h3 className="text-sm font-bold text-slate-800">No Non-CRM Contacts Found</h3>
                             <p className="text-xs text-slate-500 max-w-md mt-1">
-                              All verified calls match legitimate leads in your Pharmlly CRM, or verification has not been run yet.
+                              Calls with a confirmed no-match result will appear here.
                             </p>
                           </div>
                           {canVerifyCrm && (
@@ -1990,9 +2084,13 @@ function SalestrailCallsInner() {
 
                     const rawPhoneInput = (call.phoneNumber || call.phoneNumberMasked || call.phone || '').trim();
                     const rawLeadName = (call.leadName || call.name || '').trim();
-                    const normalizedRow = normalizeCallContactFields(rawPhoneInput, rawLeadName, call.crmLeadName);
+                    const normalizedRow = normalizeCallContactFields(
+                      rawPhoneInput, rawLeadName,
+                      call.crmVerificationCurrent && call.isCrmLead ? call.crmLeadName : undefined,
+                    );
                     const cleanPhone = normalizedRow.phoneNumber;
                     const contactName = normalizedRow.leadName;
+                    const counselor = resolveCounselorProfile(call);
                     const startTimeStr = call.startTime ? new Date(call.startTime).toLocaleString('en-US', {
                       month: '2-digit',
                       day: '2-digit',
@@ -2029,7 +2127,7 @@ function SalestrailCallsInner() {
                       ? (durationMins > 0 ? (durationSecs > 0 ? `${durationMins}m ${durationSecs}s` : `${durationMins}m`) : `${durationSecs}s`)
                       : '0s';
 
-                    const isOutbound = (call.direction || 'OUTGOING').toUpperCase() === 'OUTGOING' || (call.direction || '').toUpperCase() === 'OUTBOUND';
+                    const direction = getCallDirection(call.direction);
 
                     const isMismatchRow = !isOngoing && isCallDurationMismatch(call);
 
@@ -2051,41 +2149,45 @@ function SalestrailCallsInner() {
                               : 'hover:bg-slate-50'
                         }`}
                       >
-                        {/* User */}
                         <td className="p-4 pl-6 font-semibold text-slate-900 text-center whitespace-nowrap">
-                          {resolveCounselorName(call)}
+                          {resolveCounselorName(call, counselor)}
                         </td>
-                        {/* Phone Number */}
-                        <td className="p-4 text-center font-mono font-medium text-slate-900 whitespace-nowrap">
-                          {cleanPhone || <span className="text-slate-400 italic font-sans font-normal">Unknown</span>}
-                        </td>
-                        {/* Name & Pharmlly Lead Verification */}
+                        {showCounselorNumber && (
+                          <td className="p-4 text-center text-slate-400 whitespace-nowrap" title="This call record has no device SIM number.">
+                            Unavailable
+                          </td>
+                        )}
                         <td className="p-4 text-center font-medium whitespace-nowrap">
                           <div className="flex flex-col items-center justify-center space-y-0.5">
                             <div className="flex items-center space-x-1.5">
                               <span className="font-semibold text-slate-800">{contactName}</span>
-                              {call.isCrmLead === true ? (
+                              {call.crmVerificationCurrent && call.isCrmLead === true ? (
                                 <span
                                   className="inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-extrabold bg-emerald-100 text-emerald-800 border border-emerald-300 shadow-2xs"
                                   title={`Verified Pharmlly Lead${call.crmLeadStage ? ` • Stage: ${call.crmLeadStage}` : ''}${call.crmLeadSource ? ` • Source: ${call.crmLeadSource}` : ''}`}
                                 >
-                                  ✓ CRM Lead
+                                  CRM Lead
                                 </span>
-                              ) : call.isCrmLead === false ? (
+                              ) : call.crmVerificationCurrent && call.isCrmLead === false ? (
                                 <span
                                   className="inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-extrabold bg-amber-100 text-amber-800 border border-amber-300 shadow-2xs"
-                                  title="Unregistered contact not found in Pharmlly CRM • Suspected non-lead or personal number"
+                                  title="This client number was checked and is absent from Pharmlly CRM"
                                 >
-                                  ⚠️ Non-CRM
+                                  Non-CRM
                                 </span>
+                              ) : cleanPhone ? (
+                                <span className="text-[10px] text-slate-500">Unverified</span>
                               ) : null}
                             </div>
-                            {call.crmLeadStage && (
+                            {call.crmVerificationCurrent && call.crmLeadStage && (
                               <span className="text-[10px] text-slate-400 font-mono">
                                 {call.crmLeadStage}
                               </span>
                             )}
                           </div>
+                        </td>
+                        <td className="p-4 text-center font-mono font-medium text-slate-900 whitespace-nowrap">
+                          {cleanPhone || <span className="text-slate-400 font-sans">Unavailable</span>}
                         </td>
                         {/* Type */}
                         <td className="p-4 text-center whitespace-nowrap">
@@ -2105,7 +2207,7 @@ function SalestrailCallsInner() {
                         </td>
                         {/* Direction */}
                         <td className="p-4 text-center font-medium text-slate-800 whitespace-nowrap">
-                          {isOutbound ? 'Outbound' : 'Inbound'}
+                          {direction === 'OUTGOING' ? 'Outbound' : direction === 'INCOMING' ? 'Inbound' : 'Unknown'}
                         </td>
                         {/* Status */}
                         <td className="p-4 text-center font-medium whitespace-nowrap">
@@ -2680,6 +2782,7 @@ function SalestrailCallsInner() {
                       onChange={(e) => setCallFormDirection(e.target.value as any)}
                       className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2.5 text-xs font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-rose-500/20 cursor-pointer"
                     >
+                      <option value="" disabled>Unknown</option>
                       <option value="OUTGOING">Outbound</option>
                       <option value="INCOMING">Inbound</option>
                     </select>

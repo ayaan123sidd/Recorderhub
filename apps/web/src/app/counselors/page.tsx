@@ -99,6 +99,7 @@ function CounselorsAndTeamsInner() {
   const [firstName, setFirstName] = useState('');
   const [lastName, setLastName] = useState('');
   const [email, setEmail] = useState('');
+  const [phoneNumber, setPhoneNumber] = useState('');
   const [role, setRole] = useState('SALES');
   const [isActiveStatus, setIsActiveStatus] = useState(true);
   const [password, setPassword] = useState('Academically@01');
@@ -470,11 +471,23 @@ function CounselorsAndTeamsInner() {
     e.preventDefault();
     try {
       setSubmitting(true);
+      const response = await fetch('/api/v1/auth/register', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          firstName, lastName, email, role, pass: password,
+          phoneNumber: phoneNumber.trim() || undefined,
+        }),
+      });
+      const saved = await response.json();
+      if (!response.ok) throw new Error(saved.message || 'Could not create counselor.');
+
       const newEntry = {
-        _id: `c-${Date.now()}`,
+        _id: saved._id,
         firstName: firstName.trim(),
         lastName: lastName.trim(),
         email: email.trim().toLowerCase(),
+        phoneNumber: saved.phoneNumber || '',
         role: role,
       };
 
@@ -482,12 +495,6 @@ function CounselorsAndTeamsInner() {
       setToastMessage(`Successfully provisioned Counselor ID for ${firstName}!`);
       setIsCreateModalOpen(false);
       resetForm();
-
-      await fetch('/api/v1/auth/register', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ firstName, lastName, email, role, pass: password }),
-      });
 
       try {
         import('@/lib/activity-tracker').then(({ trackClientActivity }) => {
@@ -502,6 +509,7 @@ function CounselorsAndTeamsInner() {
       } catch (e) {}
     } catch (err: any) {
       console.error('Error creating counselor:', err);
+      setToastMessage(err.message || 'Could not create counselor.');
     } finally {
       setSubmitting(false);
     }
@@ -513,6 +521,31 @@ function CounselorsAndTeamsInner() {
     const targetId = getCounselorId(editingCounselor);
     const isGuestRole = role === 'GUEST';
 
+    try {
+      setSubmitting(true);
+      const response = await fetch(`/api/v1/auth/counselors?id=${encodeURIComponent(targetId)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          firstName: firstName.trim(),
+          lastName: lastName.trim(),
+          email: email.trim().toLowerCase(),
+          phoneNumber: phoneNumber.trim(),
+          role,
+          isGuest: isGuestRole,
+          isActive: isGuestRole ? false : isActiveStatus,
+          password: editNewPassword.trim() || undefined,
+        }),
+      });
+      const saved = await response.json();
+      if (!response.ok || !saved) throw new Error(saved?.message || 'Could not save counselor details.');
+    } catch (err: any) {
+      setToastMessage(err.message || 'Could not save counselor details.');
+      return;
+    } finally {
+      setSubmitting(false);
+    }
+
     setCounselors((prev) =>
       prev.map((item) => {
         if (getCounselorId(item) === targetId || item.email === editingCounselor.email) {
@@ -521,6 +554,7 @@ function CounselorsAndTeamsInner() {
             firstName: firstName.trim() || item.firstName,
             lastName: lastName.trim() || item.lastName,
             email: email.trim().toLowerCase() || item.email,
+            phoneNumber: phoneNumber.trim(),
             role: role || item.role,
             isGuest: isGuestRole,
             isActive: isGuestRole ? false : isActiveStatus,
@@ -531,19 +565,6 @@ function CounselorsAndTeamsInner() {
       })
     );
 
-    const updatePayload: any = {
-      firstName: firstName.trim(),
-      lastName: lastName.trim(),
-      email: email.trim().toLowerCase(),
-      role: role,
-      isGuest: isGuestRole,
-      isActive: isGuestRole ? false : isActiveStatus,
-    };
-
-    if (editNewPassword.trim()) {
-      updatePayload.password = editNewPassword.trim();
-    }
-
     setToastMessage(`Updated details${editNewPassword.trim() ? ' & password' : ''} for ${firstName || email}!`);
     setEditingCounselor(null);
     setEditNewPassword('');
@@ -551,12 +572,6 @@ function CounselorsAndTeamsInner() {
     resetForm();
 
     try {
-      await fetch(`/api/v1/auth/counselors?id=${encodeURIComponent(targetId)}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(updatePayload),
-      });
-
       import('@/lib/activity-tracker').then(({ trackClientActivity }) => {
         trackClientActivity({
           action: 'UPDATE_USER',
@@ -905,6 +920,7 @@ function CounselorsAndTeamsInner() {
     setFirstName(counselor.firstName || '');
     setLastName(counselor.lastName || '');
     setEmail(counselor.email || '');
+    setPhoneNumber(counselor.phoneNumber || '');
     const isG = Boolean(counselor.isGuest || (counselor.role || '').toUpperCase() === 'GUEST');
     setRole(isG ? 'GUEST' : (counselor.role || 'COUNSELOR'));
     setIsActiveStatus(!isG && counselor.isActive !== false);
@@ -916,6 +932,7 @@ function CounselorsAndTeamsInner() {
     setFirstName('');
     setLastName('');
     setEmail('');
+    setPhoneNumber('');
     setRole('COUNSELOR');
     setIsActiveStatus(true);
     setPassword('Academically@01');
@@ -2152,6 +2169,17 @@ function CounselorsAndTeamsInner() {
                   />
                 </div>
 
+                <div>
+                  <label htmlFor="create-counselor-phone" className="block text-xs font-bold text-slate-700 mb-1">Counselor Number</label>
+                  <input
+                    id="create-counselor-phone"
+                    type="tel"
+                    value={phoneNumber}
+                    onChange={(e) => setPhoneNumber(e.target.value)}
+                    className="w-full bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-rose-500/20"
+                  />
+                </div>
+
                 <div className="grid grid-cols-2 gap-3">
                   <div>
                     <label className="block text-xs font-bold text-slate-700 mb-1">Assigned Role</label>
@@ -2294,6 +2322,17 @@ function CounselorsAndTeamsInner() {
                     required
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
+                    className="w-full bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-rose-500/20"
+                  />
+                </div>
+
+                <div>
+                  <label htmlFor="edit-counselor-phone" className="block text-xs font-bold text-slate-700 mb-1">Counselor Number</label>
+                  <input
+                    id="edit-counselor-phone"
+                    type="tel"
+                    value={phoneNumber}
+                    onChange={(e) => setPhoneNumber(e.target.value)}
                     className="w-full bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-rose-500/20"
                   />
                 </div>

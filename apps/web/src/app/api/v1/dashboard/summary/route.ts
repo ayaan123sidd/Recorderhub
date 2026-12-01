@@ -6,6 +6,7 @@ import { DASHBOARD_SUMMARY_CACHE_KEY, DASHBOARD_SUMMARY_CACHE_TTL } from '@/lib/
 import { INTERNATIONAL_SIM_PHONE_PATTERN, WHATSAPP_DISPOSITION_PATTERN, WHATSAPP_CALL_KEY_PATTERN } from '@recordhub/shared';
 import { buildDateMongoFilter, getISTDateKey } from '@/lib/date-range';
 import { requireSession } from '@/lib/require-session';
+import { INBOUND_CALL_DIRECTIONS, OUTBOUND_CALL_DIRECTIONS } from '@/lib/call-contact';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -34,7 +35,7 @@ export async function GET(req: Request) {
     const team = searchParams.get('team');
     const channel = searchParams.get('channel');
 
-    const cacheKey = `summary:v3:${getISTDateKey()}:${dateRange}:${startDateParam || ''}:${endDateParam || ''}:${counselorEmail || ''}:${agentName || ''}:${team || ''}:${channel || ''}`;
+    const cacheKey = `${DASHBOARD_SUMMARY_CACHE_KEY}${getISTDateKey()}:${dateRange}:${startDateParam || ''}:${endDateParam || ''}:${counselorEmail || ''}:${agentName || ''}:${team || ''}:${channel || ''}`;
     const cached = await cacheGet<any>(cacheKey);
     if (cached) {
       const res = NextResponse.json(cached);
@@ -233,8 +234,8 @@ export async function GET(req: Request) {
                   _id: null,
                   totalCalls: { $sum: 1 },
                   internationalSimCalls: { $sum: { $cond: ['$_internationalSimCall', 1, 0] } },
-                  outboundCalls: { $sum: { $cond: [{ $in: [{ $toUpper: '$direction' }, ['OUTGOING', 'OUTBOUND']] }, 1, 0] } },
-                  inboundCalls: { $sum: { $cond: [{ $in: [{ $toUpper: '$direction' }, ['INCOMING', 'INBOUND']] }, 1, 0] } },
+                  outboundCalls: { $sum: { $cond: [{ $in: [{ $toUpper: '$direction' }, OUTBOUND_CALL_DIRECTIONS] }, 1, 0] } },
+                  inboundCalls: { $sum: { $cond: [{ $in: [{ $toUpper: '$direction' }, INBOUND_CALL_DIRECTIONS] }, 1, 0] } },
                   answeredCalls: { $sum: { $cond: [{ $eq: [{ $toUpper: '$status' }, 'ANSWERED'] }, 1, 0] } },
                   unansweredCalls: { $sum: { $cond: [{ $ne: [{ $toUpper: '$status' }, 'ANSWERED'] }, 1, 0] } },
                   totalDuration: { $sum: { $cond: [{ $eq: [{ $toUpper: '$status' }, 'ANSWERED'] }, { $ifNull: ['$durationSeconds', 0] }, 0] } },
@@ -243,7 +244,7 @@ export async function GET(req: Request) {
                       $cond: [
                         {
                           $and: [
-                            { $in: [{ $toUpper: '$direction' }, ['OUTGOING', 'OUTBOUND']] },
+                            { $in: [{ $toUpper: '$direction' }, OUTBOUND_CALL_DIRECTIONS] },
                             { $eq: [{ $toUpper: '$status' }, 'ANSWERED'] },
                           ],
                         },
@@ -257,7 +258,7 @@ export async function GET(req: Request) {
                       $cond: [
                         {
                           $and: [
-                            { $in: [{ $toUpper: '$direction' }, ['INCOMING', 'INBOUND']] },
+                            { $in: [{ $toUpper: '$direction' }, INBOUND_CALL_DIRECTIONS] },
                             { $eq: [{ $toUpper: '$status' }, 'ANSWERED'] },
                           ],
                         },

@@ -17,6 +17,8 @@ import { getS3Client } from '@/lib/aws';
 import { DeleteObjectCommand } from '@aws-sdk/client-s3';
 import { buildDateMongoFilter } from '@/lib/date-range';
 import { buildCallSearchOrClauses } from '@/lib/call-search';
+import { getCallClientContact, INBOUND_CALL_DIRECTIONS, isUsableContactName, OUTBOUND_CALL_DIRECTIONS } from '@/lib/call-contact';
+import { crmCallProjection, getCanonicalPhoneKey, hasCurrentCrmVerification, scheduleCallCrmVerification, unverifiedCrmCallFields } from '@/lib/pharmlly-service';
 import mongoose from 'mongoose';
 import { requireSession, requireAdmin } from '@/lib/require-session';
 
@@ -43,6 +45,7 @@ export async function GET(req: Request) {
     const limitParam = searchParams.get('limit') || searchParams.get('pageSize');
     const isExport = searchParams.get('export') === 'true';
     const isAll = searchParams.get('all') === 'true';
+    const rowsOnly = !isExport && !isAll && searchParams.get('rowsOnly') === 'true';
     const pageSize = isExport || isAll ? 25000 : Math.min(Math.max(1, parseInt(limitParam || '10', 10)), 500);
     const skip = (page - 1) * pageSize;
 
@@ -224,10 +227,21 @@ export async function GET(req: Request) {
 
     // Tab / Anomaly Filter
     const crmStatus = (searchParams.get('crmStatus') || '').toUpperCase().trim();
+    const currentCrm = {
+      crmVerifiedPhone: { $type: 'string', $ne: '' },
+      crmVerifiedAt: { $type: 'date' },
+    };
+    const currentCrmExpression = {
+      $and: [
+        { $eq: [{ $type: '$crmVerifiedPhone' }, 'string'] },
+        { $ne: ['$crmVerifiedPhone', ''] },
+        { $eq: [{ $type: '$crmVerifiedAt' }, 'date'] },
+      ],
+    };
     if (crmStatus === 'VERIFIED' || anomaly === 'verified_leads') {
-      andConditions.push({ isCrmLead: true });
+      andConditions.push({ ...currentCrm, isCrmLead: true });
     } else if (crmStatus === 'UNVERIFIED' || crmStatus === 'NON_CRM' || anomaly === 'non_crm') {
-      andConditions.push({ isCrmLead: false });
+      andConditions.push({ ...currentCrm, isCrmLead: false });
     } else if (anomaly === 'whatsapp') {
       andConditions.push({
         $or: [
@@ -307,7 +321,77 @@ export async function GET(req: Request) {
         break;
     }
 
-    // 3. Execute High-Speed MongoDB Facet Aggregation Pipeline
+    const rowStages = [
+      { $sort: sortStage },
+      { $skip: skip },
+      { $limit: pageSize },
+      {
+        $project: {
+          idempotencyKey: 1,
+          userId: 1,
+          phoneNumber: 1,
+          phoneNumberMasked: 1,
+          phone: 1,
+          direction: 1,
+          status: 1,
+          startTime: 1,
+          endTime: 1,
+          durationSeconds: 1,
+          simSlot: 1,
+          isPrivate: 1,
+          disposition: 1,
+          channel: 1,
+          agentName: 1,
+          counselorEmail: 1,
+          counselorName: 1,
+          leadName: 1,
+          name: 1,
+          recordingStatus: 1,
+          diagnosticReason: 1,
+          s3Key: 1,
+          audioUrl: 1,
+          notes: 1,
+          rating: 1,
+          isBookmarked: 1,
+          team: 1,
+          deviceId: 1,
+          isCrmLead: 1,
+          crmLeadId: 1,
+          crmLeadName: 1,
+          crmLeadEmail: 1,
+          crmLeadStage: 1,
+          crmLeadSource: 1,
+          crmVerifiedAt: 1,
+          crmVerifiedPhone: 1,
+          createdAt: 1,
+          updatedAt: 1,
+        },
+      },
+    ];
+
+    const formatCalls = (calls: any[]) => calls.map((c: any) => {
+      const normalized = getCallClientContact({ ...c, crmLeadName: undefined });
+      c.phoneNumber = normalized.phoneNumber;
+      c.phoneNumberMasked = normalized.phoneNumberMasked;
+      c.crmVerificationCurrent = hasCurrentCrmVerification(c, normalized.phoneNumber);
+      c.leadName = c.crmVerificationCurrent && c.isCrmLead && isUsableContactName(c.crmLeadName)
+        ? c.crmLeadName
+        : normalized.leadName;
+      const isAns = (c.status || 'ANSWERED').toUpperCase() === 'ANSWERED';
+      if (!isAns) {
+        c.durationSeconds = 0;
+      }
+      return c;
+    });
+
+    if (rowsOnly) {
+      const rows = await withDbRetry<any[]>(() => (CallModel as any).aggregate([{ $match: match }, ...rowStages]));
+      return NextResponse.json({ calls: formatCalls(rows), page, pageSize }, {
+        headers: { 'Cache-Control': 'no-cache, no-store, must-revalidate' },
+      });
+    }
+
+    // Compute statistics alongside the call rows for the full response.
     const facetResult = await withDbRetry(async () => {
       const [res] = await (CallModel as any).aggregate([
         { $match: match },
@@ -330,7 +414,7 @@ export async function GET(req: Request) {
                   outboundCount: {
                     $sum: {
                       $cond: [
-                        { $in: [{ $toUpper: '$direction' }, ['OUTGOING', 'OUTBOUND']] },
+                        { $in: [{ $toUpper: '$direction' }, OUTBOUND_CALL_DIRECTIONS] },
                         1,
                         0,
                       ],
@@ -341,7 +425,7 @@ export async function GET(req: Request) {
                       $cond: [
                         {
                           $and: [
-                            { $in: [{ $toUpper: '$direction' }, ['OUTGOING', 'OUTBOUND']] },
+                            { $in: [{ $toUpper: '$direction' }, OUTBOUND_CALL_DIRECTIONS] },
                             { $eq: [{ $toUpper: '$status' }, 'ANSWERED'] },
                           ],
                         },
@@ -353,7 +437,7 @@ export async function GET(req: Request) {
                   inboundCount: {
                     $sum: {
                       $cond: [
-                        { $in: [{ $toUpper: '$direction' }, ['INCOMING', 'INBOUND']] },
+                        { $in: [{ $toUpper: '$direction' }, INBOUND_CALL_DIRECTIONS] },
                         1,
                         0,
                       ],
@@ -364,7 +448,7 @@ export async function GET(req: Request) {
                       $cond: [
                         {
                           $and: [
-                            { $in: [{ $toUpper: '$direction' }, ['INCOMING', 'INBOUND']] },
+                            { $in: [{ $toUpper: '$direction' }, INBOUND_CALL_DIRECTIONS] },
                             { $eq: [{ $toUpper: '$status' }, 'ANSWERED'] },
                           ],
                         },
@@ -419,22 +503,19 @@ export async function GET(req: Request) {
                   },
                   verifiedLeadsCount: {
                     $sum: {
-                      $cond: [{ $eq: ['$isCrmLead', true] }, 1, 0],
+                      $cond: [{ $and: [currentCrmExpression, { $eq: ['$isCrmLead', true] }] }, 1, 0],
                     },
                   },
                   nonCrmCount: {
                     $sum: {
-                      $cond: [{ $eq: ['$isCrmLead', false] }, 1, 0],
+                      $cond: [{ $and: [currentCrmExpression, { $eq: ['$isCrmLead', false] }] }, 1, 0],
                     },
                   },
                   unverifiedCrmCount: {
                     $sum: {
                       $cond: [
                         {
-                          $or: [
-                            { $eq: [{ $type: '$isCrmLead' }, 'missing'] },
-                            { $eq: [{ $type: '$isCrmLead' }, 'null'] },
-                          ],
+                          $or: [{ $not: [currentCrmExpression] }, { $ne: [{ $type: '$isCrmLead' }, 'bool'] }],
                         },
                         1,
                         0,
@@ -444,48 +525,7 @@ export async function GET(req: Request) {
                 },
               },
             ],
-            calls: [
-              { $sort: sortStage },
-              { $skip: skip },
-              { $limit: pageSize },
-              {
-                $project: {
-                  idempotencyKey: 1,
-                  phoneNumber: 1,
-                  phoneNumberMasked: 1,
-                  direction: 1,
-                  status: 1,
-                  startTime: 1,
-                  endTime: 1,
-                  durationSeconds: 1,
-                  simSlot: 1,
-                  isPrivate: 1,
-                  disposition: 1,
-                  channel: 1,
-                  agentName: 1,
-                  counselorEmail: 1,
-                  leadName: 1,
-                  recordingStatus: 1,
-                  diagnosticReason: 1,
-                  s3Key: 1,
-                  audioUrl: 1,
-                  notes: 1,
-                  rating: 1,
-                  isBookmarked: 1,
-                  team: 1,
-                  deviceId: 1,
-                  isCrmLead: 1,
-                  crmLeadId: 1,
-                  crmLeadName: 1,
-                  crmLeadEmail: 1,
-                  crmLeadStage: 1,
-                  crmLeadSource: 1,
-                  crmVerifiedAt: 1,
-                  createdAt: 1,
-                  updatedAt: 1,
-                },
-              },
-            ],
+            calls: rowStages,
           },
         },
       ]);
@@ -520,21 +560,7 @@ export async function GET(req: Request) {
       return `${secs}s`;
     };
 
-    const formattedCalls = (facetResult?.calls || []).map((c: any) => {
-      const normalized = normalizeCallContactFields(
-        c.phoneNumber || c.phoneNumberMasked || '',
-        c.leadName || c.name || '',
-        c.crmLeadName,
-      );
-      c.phoneNumber = normalized.phoneNumber;
-      c.phoneNumberMasked = normalized.phoneNumberMasked;
-      c.leadName = normalized.leadName;
-      const isAns = (c.status || 'ANSWERED').toUpperCase() === 'ANSWERED';
-      if (!isAns) {
-        c.durationSeconds = 0;
-      }
-      return c;
-    });
+    const formattedCalls = formatCalls(facetResult?.calls || []);
 
     const stats = {
       totalCount: totalRecords,
@@ -594,7 +620,7 @@ export async function POST(req: Request) {
     const rawPhone = (body.phoneNumber || body.phone || body.phoneNumberMasked || '').trim();
     const channel = (body.channel || 'CELLULAR').toUpperCase();
     const normalized = normalizeCallContactFields(rawPhone, body.leadName || body.name);
-    const formattedPhone = normalized.phoneNumber || (channel === 'CELLULAR' ? '+91 99361 67436' : '');
+    const formattedPhone = normalized.phoneNumber;
     const agentName = (body.agentName || body.counselorName || 'Counselor Agent').trim();
     const leadName = normalized.leadName;
     const direction = (body.direction || 'OUTGOING').toUpperCase();
@@ -630,7 +656,9 @@ export async function POST(req: Request) {
     const createdCall = await (CallModel as any).create(newCallData);
 
     // Update in-memory cache incrementally
-    await updateCallsCacheWithNewBatch([createdCall.toObject ? createdCall.toObject() : createdCall]);
+    const savedCall = createdCall.toObject ? createdCall.toObject() : createdCall;
+    await updateCallsCacheWithNewBatch([savedCall]);
+    await scheduleCallCrmVerification([savedCall]);
 
     const res = NextResponse.json({
       success: true,
@@ -704,9 +732,21 @@ export async function PUT(req: Request) {
 
     // Robust filter matching for ObjectId or idempotencyKey string
     const isHex24 = typeof targetId === 'string' && /^[0-9a-fA-F]{24}$/.test(targetId);
-    const filter = isHex24
+    let filter: Record<string, any> = isHex24
       ? { $or: [{ _id: new mongoose.Types.ObjectId(targetId) }, { idempotencyKey: targetId }] }
       : { idempotencyKey: targetId };
+
+    if (updateFields.phoneNumber !== undefined) {
+      const previous = await (CallModel as any).findOne(filter).select(crmCallProjection).lean().exec();
+      if (!previous) {
+        return NextResponse.json({ message: 'Call log not found' }, { status: 404 });
+      }
+      const updatedContact = getCallClientContact({ ...previous, ...updateFields });
+      if (getCanonicalPhoneKey(getCallClientContact(previous).phoneNumber) !== getCanonicalPhoneKey(updatedContact.phoneNumber)) {
+        Object.assign(updateFields, unverifiedCrmCallFields);
+      }
+      filter = { _id: previous._id, phoneNumber: previous.phoneNumber ?? null };
+    }
 
     const updatedCall = await (CallModel as any).findOneAndUpdate(
       filter,
@@ -720,6 +760,7 @@ export async function PUT(req: Request) {
 
     // Patch cache incrementally
     await patchCallInCache(targetId, updateFields).catch(() => { });
+    await scheduleCallCrmVerification([updatedCall]);
 
     const res = NextResponse.json({
       success: true,

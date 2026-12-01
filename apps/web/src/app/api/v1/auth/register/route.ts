@@ -13,6 +13,7 @@ export async function POST(req: Request) {
     await connectToDatabase();
     const body = await req.json();
     const { email, firstName, lastName, role, pass } = body;
+    const phoneNumber = typeof body.phoneNumber === 'string' ? body.phoneNumber.trim() : undefined;
 
     if (!email || !firstName) {
       return NextResponse.json({ message: 'Email and First Name are required' }, { status: 400 });
@@ -34,6 +35,7 @@ export async function POST(req: Request) {
             role: role || 'COUNSELOR',
             passwordHash,
             isActive: true,
+            ...(phoneNumber !== undefined ? { phoneNumber } : {}),
           },
         },
         { new: true },
@@ -48,7 +50,7 @@ export async function POST(req: Request) {
       lastName: lastName || '',
       role: role || 'COUNSELOR',
       passwordHash,
-      phoneNumber: '',
+      phoneNumber: phoneNumber ?? '',
     });
 
     await cacheDel(COUNSELORS_CACHE_KEY).catch(() => {});

@@ -2,8 +2,11 @@ import { NextResponse } from 'next/server';
 import { connectToDatabase } from '@/lib/db';
 import { AppReleaseModel } from '@/lib/models';
 import { getS3Client } from '@/lib/aws';
+import { inspectApkBuffer } from '@/lib/apk-parser';
 import { PutObjectCommand, DeleteObjectCommand } from '@aws-sdk/client-s3';
 import { requireAdmin } from '@/lib/require-session';
+
+const EXPECTED_ANDROID_PACKAGE = 'com.academically.recordhub';
 
 export const dynamic = 'force-dynamic';
 

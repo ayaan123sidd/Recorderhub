@@ -26,8 +26,8 @@ export const COUNSELORS_CACHE_TTL = 300; // 5 minutes
 export const TEAMS_CACHE_KEY = 'cache:teams:list';
 export const TEAMS_CACHE_TTL = 300; // 5 minutes
 
-export const DASHBOARD_SUMMARY_CACHE_KEY = 'cache:dashboard:summary';
-export const DASHBOARD_SUMMARY_CACHE_TTL = 60; // 60 seconds
+export const DASHBOARD_SUMMARY_CACHE_KEY = 'summary:v4:';
+export const DASHBOARD_SUMMARY_CACHE_TTL = 15;
 export const MAX_CACHED_CALLS = 2500; // Optimal recent calls cache capacity for fast <200ms page loads
 
 let isRebuildingCalls = false;

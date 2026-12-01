@@ -3,7 +3,8 @@ import { getAwsConfig, getS3Client } from '@/lib/aws';
 import { CallModel } from '@/lib/models';
 import { withDbRetry } from '@/lib/db';
 import { patchCallInCache } from '@/lib/cache-service';
-import { HeadObjectCommand, ListObjectsV2Command } from '@aws-sdk/client-s3';
+import { scheduleCallCrmVerification } from '@/lib/pharmlly-service';
+import { HeadObjectCommand } from '@aws-sdk/client-s3';
 
 export function recordingCorsPreflight() {
   return new NextResponse(null, {
@@ -14,6 +15,16 @@ export function recordingCorsPreflight() {
       'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Call-Id',
     },
   });
+}
+
+export function getRecordingFallbackUploadUrl(req: Request, recordingId: string): string {
+  const requestUrl = new URL(req.url);
+  const forwardedProtocol = req.headers.get('x-forwarded-proto')?.split(',')[0].trim().toLowerCase();
+  const protocol = forwardedProtocol === 'http' || forwardedProtocol === 'https'
+    ? forwardedProtocol
+    : requestUrl.protocol.slice(0, -1);
+  const host = req.headers.get('host') || requestUrl.host;
+  return `${protocol}://${host}/api/v1/recordings/${encodeURIComponent(recordingId)}/upload-data`;
 }
 
 export interface CompleteUploadInput {
@@ -52,11 +63,41 @@ export function parseRecordingTimestamp(str?: string): Date | null {
   return null;
 }
 
-const parseTimestamp = parseRecordingTimestamp;
+export function getStoredRecordingId(audioUrl?: string | null): string | undefined {
+  return audioUrl?.match(/\/api\/v1\/recordings\/([^/?#]+)\/audio(?:[?#]|$)/)?.[1];
+}
 
-function buildPhoneRegex(digits: string): RegExp {
-  const clean = digits.replace(/\D/g, '').slice(-10);
-  return new RegExp(clean.split('').join('\\s*') + '$');
+function callIdentifierFilters(callId: string) {
+  return [
+    { idempotencyKey: callId },
+    ...(/^[a-f0-9]{24}$/i.test(callId) ? [{ _id: callId }] : []),
+  ];
+}
+
+export async function findRecordingCall({ recordingId, callId, s3Key }: CompleteUploadInput) {
+  if ([recordingId, callId, s3Key].some((value) => value != null && typeof value !== 'string')) return null;
+  const filters: any[] = callId ? callIdentifierFilters(callId) : [];
+  if (!callId && recordingId) {
+    const escaped = recordingId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    filters.push(
+      ...callIdentifierFilters(recordingId),
+      { audioUrl: { $regex: `/api/v1/recordings/${escaped}/audio(?:[?#]|$)` } },
+      { s3Key: { $regex: `(?:^|/)${escaped}(?:\\.[^/.]+)?$` } },
+    );
+  }
+  if (!callId && s3Key) filters.push({ s3Key });
+  if (!filters.length) return null;
+
+  const calls = await (CallModel as any).find({ $or: filters }).limit(2).lean().exec();
+  if (calls.length !== 1) return null;
+
+  const call = calls[0];
+  if (s3Key && s3Key !== call.s3Key) return null;
+  const storedRecordingId = getStoredRecordingId(call.audioUrl)
+    || call.s3Key?.split('/').pop()?.replace(/\.[^/.]+$/, '');
+  if (recordingId && recordingId !== storedRecordingId &&
+    recordingId !== call.idempotencyKey && recordingId !== String(call._id)) return null;
+  return call;
 }
 
 export function buildS3CandidateKeys(recordingId: string, preferredKey?: string | null): string[] {
@@ -91,7 +132,7 @@ export async function findAndVerifyS3Object(
   recordingId: string,
   preferredKey?: string | null,
 ): Promise<{ key: string; contentType?: string; contentLength?: number } | null> {
-  const candidates = buildS3CandidateKeys(recordingId, preferredKey);
+  const candidates = preferredKey ? [preferredKey] : buildS3CandidateKeys(recordingId);
   for (const key of candidates) {
     try {
       const head = await s3Info.client.send(new HeadObjectCommand({ Bucket: s3Info.bucket, Key: key }));
@@ -103,29 +144,6 @@ export async function findAndVerifyS3Object(
     }
   }
 
-  // Prefix fallback by counselor folder + last 10 phone digits
-  const parts = (recordingId || '').split('_');
-  const agentPrefix = parts.length >= 2 ? parts.slice(0, 2).join('_') : parts[0] || '';
-  const digits = (recordingId || '').replace(/\D/g, '');
-  const cleanDigits = digits.length >= 10 ? digits.slice(-10) : '';
-  if (agentPrefix && cleanDigits) {
-    try {
-      const listRes = await s3Info.client.send(
-        new ListObjectsV2Command({
-          Bucket: s3Info.bucket,
-          Prefix: `recordings/${agentPrefix}/`,
-          MaxKeys: 50,
-        }),
-      );
-      const matched = listRes.Contents?.find((o) => o.Key && o.Key.includes(cleanDigits) && (o.Size ?? 0) > 0);
-      if (matched?.Key) {
-        const head = await s3Info.client.send(new HeadObjectCommand({ Bucket: s3Info.bucket, Key: matched.Key }));
-        return { key: matched.Key, contentType: head.ContentType, contentLength: head.ContentLength };
-      }
-    } catch {
-      // ignore listing fallback error
-    }
-  }
   return null;
 }
 
@@ -140,65 +158,7 @@ export async function completeRecordingUpload(input: CompleteUploadInput): Promi
     return { ok: false, status: 400, body: { success: false, message: 'recordingId or callId is required' } };
   }
 
-  const audioUrl = `/api/v1/recordings/${recordingId || callId}/audio`;
-  const targetDate = parseTimestamp(recordingId) || parseTimestamp(callId);
-  const escapedRecordingId = recordingId
-    ? String(recordingId).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-    : 'NONE';
-
-  // 1. Locate target Call document cleanly without rejecting WhatsApp Web records
-  const existingCall = await withDbRetry(async () => {
-    const orClauses: any[] = [];
-    if (callId) {
-      orClauses.push({ idempotencyKey: callId });
-      if (/^[0-9a-fA-F]{24}$/.test(callId)) {
-        orClauses.push({ _id: callId });
-      }
-    }
-    if (recordingId) {
-      orClauses.push({ idempotencyKey: recordingId });
-      orClauses.push({ audioUrl: { $regex: escapedRecordingId } });
-      orClauses.push({ s3Key: { $regex: escapedRecordingId } });
-    }
-    if (s3Key) {
-      orClauses.push({ s3Key });
-    }
-
-    let doc = orClauses.length > 0
-      ? await (CallModel as any).findOne({ $or: orClauses }).sort({ createdAt: -1 }).lean().exec()
-      : null;
-
-    // Fallback matching by 10-digit phone number + narrow timestamp window
-    if (!doc) {
-      const targetStr = recordingId || callId || '';
-      const digitsOnly = targetStr.replace(/\D/g, '');
-      const cleanDigits = digitsOnly.length >= 10 ? digitsOnly.slice(-10) : '';
-      if (cleanDigits.length === 10) {
-        const isWa = Boolean(
-          (callId && /^WA_/i.test(callId)) || (recordingId && /^WA_/i.test(recordingId)),
-        );
-        const query: any = {
-          phoneNumber: { $regex: buildPhoneRegex(cleanDigits) },
-          $or: [
-            { recordingStatus: { $in: ['PENDING_UPLOAD', 'PENDING', 'NONE', 'FAILED'] } },
-            { audioUrl: { $exists: false } },
-            { audioUrl: null },
-          ],
-        };
-        if (isWa) {
-          query.channel = { $in: ['WHATSAPP', 'WHATSAPP_WEB'] };
-        }
-        if (targetDate) {
-          query.startTime = {
-            $gte: new Date(targetDate.getTime() - 180000),
-            $lte: new Date(targetDate.getTime() + 180000),
-          };
-        }
-        doc = await (CallModel as any).findOne(query).sort({ startTime: -1, createdAt: -1 }).lean().exec();
-      }
-    }
-    return doc;
-  });
+  const existingCall = await withDbRetry(() => findRecordingCall(input));
 
   if (!existingCall) {
     return {
@@ -213,13 +173,20 @@ export async function completeRecordingUpload(input: CompleteUploadInput): Promi
   }
 
   // 2. Verify actual object exists in MinIO / S3 when object storage is configured
-  let resolvedS3Key = s3Key || existingCall.s3Key || undefined;
+  const storedRecordingId = getStoredRecordingId(existingCall.audioUrl) || recordingId || callId!;
+  const audioUrl = `/api/v1/recordings/${storedRecordingId}/audio`;
+  let resolvedS3Key = existingCall.s3Key || s3Key || undefined;
+  const currentLink = {
+    _id: existingCall._id,
+    audioUrl: existingCall.audioUrl ?? null,
+    s3Key: existingCall.s3Key ?? null,
+  };
   const s3Info = getS3Client();
   if (s3Info) {
-    const verified = await findAndVerifyS3Object(s3Info, recordingId || '', resolvedS3Key);
+    const verified = await findAndVerifyS3Object(s3Info, storedRecordingId, resolvedS3Key);
     if (!verified) {
       await (CallModel as any).updateOne(
-        { _id: existingCall._id },
+        currentLink,
         {
           $set: {
             recordingStatus: 'FAILED',
@@ -252,20 +219,23 @@ export async function completeRecordingUpload(input: CompleteUploadInput): Promi
   }
 
   const updated = await (CallModel as any).findOneAndUpdate(
-    { _id: existingCall._id },
+    currentLink,
     { $set: updateSet },
     { new: true },
   ).lean().exec();
 
-  if (updated) {
-    await patchCallInCache(updated._id?.toString() || updated.idempotencyKey, {
-      recordingStatus: 'COMPLETED',
-      audioUrl,
-      ...(resolvedS3Key ? { s3Key: resolvedS3Key } : {}),
-      diagnosticReason: null,
-    }).catch(() => {});
-    console.log(`Upload complete verified & linked for call ${updated.idempotencyKey || updated._id} (${resolvedS3Key || 'local'})`);
+  if (!updated) {
+    return { ok: false, status: 409, body: { success: false, message: 'The call recording link changed during this upload.' } };
   }
+
+  await patchCallInCache(updated._id?.toString() || updated.idempotencyKey, {
+    recordingStatus: 'COMPLETED',
+    audioUrl,
+    ...(resolvedS3Key ? { s3Key: resolvedS3Key } : {}),
+    diagnosticReason: null,
+  }).catch(() => {});
+  await scheduleCallCrmVerification([updated]);
+  console.log(`Upload complete verified & linked for call ${updated.idempotencyKey || updated._id} (${resolvedS3Key || 'local'})`);
 
   return {
     ok: true,
@@ -275,7 +245,7 @@ export async function completeRecordingUpload(input: CompleteUploadInput): Promi
       message: 'Recording upload completed successfully',
       audioUrl,
       s3Key: resolvedS3Key || null,
-      callId: updated?.idempotencyKey || existingCall.idempotencyKey,
+      callId: updated.idempotencyKey || existingCall.idempotencyKey,
     },
   };
 }

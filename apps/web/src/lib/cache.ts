@@ -51,6 +51,12 @@ export async function cacheDel(...keys: string[]): Promise<boolean> {
   return true;
 }
 
+export function cacheDelPrefix(prefix: string): void {
+  for (const key of memoryStore.keys()) {
+    if (key.startsWith(prefix)) memoryStore.delete(key);
+  }
+}
+
 /**
  * Clear all cached items in process
  */

@@ -4,21 +4,15 @@ import { CallModel, DeviceModel, UserModel } from '@/lib/models';
 import { getS3Client } from '@/lib/aws';
 import { PutObjectCommand } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
-import { patchCallInCache, revalidateCallsCacheInBackground } from '@/lib/cache-service';
+import { patchCallInCache } from '@/lib/cache-service';
 import { requireSession } from '@/lib/require-session';
-import { parseRecordingTimestamp, recordingCorsPreflight } from '@/lib/recording-complete';
+import { findRecordingCall, getRecordingFallbackUploadUrl, getStoredRecordingId, parseRecordingTimestamp, recordingCorsPreflight } from '@/lib/recording-complete';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
 
 export function OPTIONS() {
   return recordingCorsPreflight();
-}
-
-function buildPhoneRegex(digits: string): RegExp {
-  const clean = digits.replace(/\D/g, '').slice(-10);
-  const pattern = clean.split('').join('\\s*') + '$';
-  return new RegExp(pattern);
 }
 
 export async function POST(req: Request) {
@@ -30,7 +24,14 @@ export async function POST(req: Request) {
   try {
     await connectToDatabase();
     const body = await req.json().catch(() => ({}));
-    const { callId, fileSizeBytes, mimeType, checksumSha256, durationSeconds, deviceId, counselorEmail } = body;
+    const { callId, mimeType, deviceId, counselorEmail } = body;
+    if (typeof callId !== 'string' || !callId.trim()) {
+      return NextResponse.json({ message: 'Call ID is required to start a recording upload.' }, { status: 400 });
+    }
+    const call = await findRecordingCall({ callId });
+    if (!call) {
+      return NextResponse.json({ message: 'Wait for the exact call record to sync before uploading audio.' }, { status: 409 });
+    }
     const digitsOnly = (callId || '').replace(/\D/g, '');
     const cleanPhone = digitsOnly.length >= 10 ? digitsOnly.slice(-10) : 'CALL';
 
@@ -62,20 +63,18 @@ export async function POST(req: Request) {
       ? counselorName.trim().replace(/\s+/g, '_').replace(/[^a-zA-Z0-9_-]/g, '')
       : (counselorEmail ? counselorEmail.split('@')[0].replace(/[._]/g, '_').replace(/[^a-zA-Z0-9_-]/g, '') : (deviceId ? deviceId.replace(/[^a-zA-Z0-9_-]/g, '_') : 'AGENT'));
 
-    const recordingId = `${counselorFolder}_${cleanPhone}_${dateStr}_${uniqueSuffix}`;
+    const linkedRecordingId = call.s3Key ? getStoredRecordingId(call.audioUrl) : undefined;
+    const recordingId = linkedRecordingId || `${counselorFolder}_${cleanPhone}_${dateStr}_${uniqueSuffix}`;
     const ext = mimeType?.includes('mpeg') || mimeType?.includes('mp3') ? 'mp3'
               : mimeType?.includes('wav') ? 'wav'
               : mimeType?.includes('webm') ? 'webm'
               : mimeType?.includes('3gpp') || mimeType?.includes('3gp') ? '3gp'
               : mimeType?.includes('amr') ? 'amr' : 'm4a';
 
-    const s3Key = `recordings/${counselorFolder}/${recordingId}.${ext}`;
+    const s3Key = linkedRecordingId ? call.s3Key : `recordings/${counselorFolder}/${recordingId}.${ext}`;
     const audioUrl = `/api/v1/recordings/${recordingId}/audio`;
 
-    const host = req.headers.get('host') || 'localhost:3000';
-    const isLocal = host.includes('localhost') || host.includes('127.0.0.1') || host.includes('10.0.2.2');
-    const protocol = isLocal ? 'http' : 'https';
-    const fallbackUploadUrl = `${protocol}://${host}/api/v1/recordings/${recordingId}/upload-data`;
+    const fallbackUploadUrl = getRecordingFallbackUploadUrl(req, recordingId);
 
     let presignedPutUrl: string = fallbackUploadUrl;
 
@@ -97,96 +96,22 @@ export async function POST(req: Request) {
       }
     }
 
-    // Immediately link audioUrl and s3Key strictly to the specific Call document in MongoDB Atlas
-    if (callId) {
-      try {
-        const isWaRecording = (callId && /^WA_/i.test(callId)) || (recordingId && /^WA_/i.test(recordingId));
-        const isHex24 = Boolean(callId && /^[0-9a-fA-F]{24}$/.test(callId));
-        const directQuery: any = {
-          $or: [
-            { idempotencyKey: callId },
-            ...(isHex24 ? [{ _id: callId }] : []),
-          ],
-        };
+    const update = {
+      recordingStatus: linkedRecordingId && call.recordingStatus === 'COMPLETED' ? 'COMPLETED' : 'PENDING_UPLOAD',
+      audioUrl,
+      s3Key,
+    };
+    const updatedCall = await (CallModel as any).findOneAndUpdate(
+      { _id: call._id, s3Key: call.s3Key ?? null, audioUrl: call.audioUrl ?? null, recordingStatus: call.recordingStatus ?? null },
+      { $set: update },
+      { new: true },
+    ).exec();
 
-        if (!isWaRecording) {
-          directQuery.channel = { $nin: ['WHATSAPP', 'WHATSAPP_WEB'] };
-          directQuery.disposition = { $not: /whatsapp/i };
-          directQuery.idempotencyKey = { $not: /^WA_/i };
-        }
-
-        let updatedCall = await (CallModel as any).findOneAndUpdate(
-          directQuery,
-          {
-            $set: {
-              recordingStatus: 'PENDING_UPLOAD',
-              audioUrl: audioUrl,
-              s3Key: s3Key,
-            },
-          },
-          { new: true }
-        ).exec();
-
-        if (!updatedCall && cleanPhone.length === 10) {
-          const phoneRegex = buildPhoneRegex(cleanPhone);
-          const query: any = {
-            phoneNumber: { $regex: phoneRegex },
-            status: 'ANSWERED',
-            durationSeconds: { $gt: 0 },
-            $or: [
-              { recordingStatus: { $in: ['PENDING', 'PENDING_UPLOAD', 'NONE'] } },
-              { audioUrl: { $exists: false } }
-            ]
-          };
-
-          if (isWaRecording) {
-            query.channel = { $in: ['WHATSAPP', 'WHATSAPP_WEB'] };
-          } else {
-            query.channel = { $nin: ['WHATSAPP', 'WHATSAPP_WEB'] };
-            query.disposition = { $not: /whatsapp/i };
-            query.idempotencyKey = { $not: /^WA_/i };
-          }
-
-          if (deviceId) {
-            query.deviceId = deviceId;
-          } else if (counselorEmail) {
-            query.counselorEmail = counselorEmail;
-          }
-
-          if (parsedDate) {
-            query.startTime = {
-              $gte: new Date(parsedDate.getTime() - 180000),
-              $lte: new Date(parsedDate.getTime() + 180000)
-            };
-          }
-
-          updatedCall = await (CallModel as any).findOneAndUpdate(
-            query,
-            {
-              $set: {
-                recordingStatus: 'PENDING_UPLOAD',
-                audioUrl: audioUrl,
-                s3Key: s3Key,
-              },
-            },
-            { sort: { startTime: -1, createdAt: -1 }, new: true }
-          ).exec();
-        }
-
-        if (updatedCall) {
-          console.log(`Linked audioUrl ${audioUrl} strictly to call ${updatedCall.idempotencyKey || updatedCall._id}`);
-          await patchCallInCache(updatedCall._id?.toString() || updatedCall.idempotencyKey, {
-            recordingStatus: 'PENDING_UPLOAD',
-            audioUrl: audioUrl,
-            s3Key: s3Key,
-          }).catch(() => {});
-        } else {
-          console.warn(`Could not find matching call for audio upload: ${callId}`);
-        }
-      } catch (linkErr) {
-        console.error(`Error linking audioUrl to call ${callId}:`, linkErr);
-      }
+    if (!updatedCall) {
+      return NextResponse.json({ message: 'The call recording link changed during upload setup.' }, { status: 409 });
     }
+
+    await patchCallInCache(updatedCall._id.toString(), update).catch(() => {});
 
     return NextResponse.json({
       recordingId,

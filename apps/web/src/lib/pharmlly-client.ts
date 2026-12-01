@@ -5,6 +5,7 @@
 
 import { connectToDatabase } from '@/lib/db';
 import { SystemSettingModel } from '@/lib/models';
+import { isPhoneNumberLike, stripPhoneDecorators } from '@/lib/call-contact';
 
 export interface PharmllyCredentials {
   baseUrl: string;
@@ -64,12 +65,11 @@ export async function getPharmllyCredentials(override?: Partial<PharmllyCredenti
 
 // 2. Clean and format phone candidates for search
 export function getPhoneSearchCandidates(rawPhone: string): string[] {
-  if (!rawPhone || typeof rawPhone !== 'string') return [];
-  const trimmed = rawPhone.trim();
-  if (trimmed.length < 5) return [];
+  if (!isPhoneNumberLike(rawPhone)) return [];
+  const trimmed = stripPhoneDecorators(rawPhone);
 
   // Remove whitespace, dashes, parentheses, dots
-  let cleaned = trimmed.replace(/[\s\(\)\.\-]/g, '');
+  const cleaned = trimmed.replace(/[\s\(\)\.\-]/g, '').replace(/^00/, '+');
 
   const candidates: string[] = [];
 
@@ -82,10 +82,6 @@ export function getPhoneSearchCandidates(rawPhone: string): string[] {
     if (cleaned.startsWith('+91') && cleaned.length === 13) {
       candidates.push(cleaned.substring(3));
     }
-  } else if (cleaned.startsWith('00')) {
-    const withPlus = '+' + cleaned.substring(2);
-    candidates.push(withPlus);
-    candidates.push(cleaned);
   } else {
     // If starts with leading 0 (e.g. 09876543210)
     if (cleaned.startsWith('0') && cleaned.length === 11) {
@@ -173,8 +169,8 @@ export async function searchLeadByPhone(rawPhone: string, credentialsOverride?: 
     };
   }
 
-  // Test the primary normalized candidate (e.g. +919876543210)
-  for (const candidate of candidates.slice(0, 2)) {
+  let incompleteSearch = false;
+  for (const candidate of candidates) {
     try {
       const url = `${baseUrl}/api/leads?search=${encodeURIComponent(candidate)}&limit=5&page=1`;
       const res = await fetch(url, {
@@ -185,6 +181,7 @@ export async function searchLeadByPhone(rawPhone: string, credentialsOverride?: 
           'Accept': 'application/json',
         },
         cache: 'no-store',
+        signal: AbortSignal.timeout(3000),
       });
 
       if (!res.ok) {
@@ -196,32 +193,25 @@ export async function searchLeadByPhone(rawPhone: string, credentialsOverride?: 
             error: 'Authentication failed: Invalid Pharmlly x-api-access-key or x-api-secret-key'
           };
         }
+        incompleteSearch = true;
         continue;
       }
 
       const data = await res.json().catch(() => null);
-      if (!data || !Array.isArray(data.leads) || data.leads.length === 0) {
-        continue; // Try next candidate if available
+      if (!data || !Array.isArray(data.leads)) {
+        incompleteSearch = true;
+        continue;
       }
 
-      // Find lead whose phone digits match the dialed number to prevent false positive substring matches
-      const queryDigits = rawPhone.replace(/\D/g, '');
-      const queryLast10 = queryDigits.length >= 10 ? queryDigits.slice(-10) : queryDigits;
-
-      const matchedLead = data.leads.find((l: any) => {
-        const leadRawPhone = String(l['Phone Number'] || l.phoneNumber || l.phone || '').trim();
-        const leadDigits = leadRawPhone.replace(/\D/g, '');
-        if (!leadDigits) return false;
-        if (queryLast10.length >= 10 && leadDigits.includes(queryLast10)) return true;
-        if (queryDigits && leadDigits === queryDigits) return true;
-        return false;
-      }) || (data.leads.length === 1 && data.total === 1 ? data.leads[0] : null);
+      const matchedLead = data.leads.find((lead: any) =>
+        getPhoneSearchCandidates(String(lead['Phone Number'] || lead.phoneNumber || lead.phone || ''))[0] === candidates[0],
+      );
 
       if (matchedLead) {
         const leadId = String(matchedLead._id || matchedLead.id || '').trim();
         const firstName = String(matchedLead['First Name'] || matchedLead.firstName || matchedLead.first_name || '').trim();
         const lastName = String(matchedLead['Last Name'] || matchedLead.lastName || matchedLead.last_name || '').trim();
-        const leadName = `${firstName} ${lastName}`.trim() || String(matchedLead.name || matchedLead.leadName || 'Lead').trim();
+        const leadName = `${firstName} ${lastName}`.trim() || String(matchedLead.name || matchedLead.leadName || '').trim();
         const leadEmail = String(matchedLead.Email || matchedLead.email || '').trim();
         const leadPhone = String(matchedLead['Phone Number'] || matchedLead.phoneNumber || matchedLead.phone || candidate).trim();
         const leadStage = String(matchedLead.leadStage || matchedLead.stage || matchedLead.status || 'Active').trim();
@@ -243,14 +233,16 @@ export async function searchLeadByPhone(rawPhone: string, credentialsOverride?: 
           raw: matchedLead
         };
       }
+      if (Number(data.total) > data.leads.length) incompleteSearch = true;
     } catch (err: any) {
-      console.warn(`Pharmlly lookup error for ${candidate}:`, err.message);
+      incompleteSearch = true;
+      console.warn('Pharmlly lookup error:', err.message);
     }
   }
 
   // Not found in Pharmlly leads
   return {
-    success: true,
+    success: !incompleteSearch,
     found: false,
   };
 }

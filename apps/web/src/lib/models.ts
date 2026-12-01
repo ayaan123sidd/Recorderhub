@@ -47,6 +47,7 @@ const CallSchema = new Schema(
     crmLeadStage: { type: String },
     crmLeadSource: { type: String },
     crmVerifiedAt: { type: Date },
+    crmVerifiedPhone: { type: String },
   },
   { timestamps: true, strict: false },
 );
@@ -96,6 +97,7 @@ const AppReleaseSchema = new Schema(
     isActive: { type: Boolean, default: true },
     uploadedBy: { type: String, default: 'Admin' },
     s3Key: { type: String },
+    certSha256: { type: String },
   },
   { timestamps: true }
 );
@@ -232,6 +234,8 @@ const PharmllyLeadCacheSchema = new Schema(
     leadSource: { type: String },
     rawLeadData: { type: Schema.Types.Mixed },
     checkedAt: { type: Date, default: Date.now },
+    verificationVersion: { type: Number },
+    lookupAfter: { type: Date },
   },
   { timestamps: true, collection: 'pharmlly_lead_cache' }
 );

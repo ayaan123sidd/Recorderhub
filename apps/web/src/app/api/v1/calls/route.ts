@@ -9,8 +9,9 @@ import {
   revalidateCallsCacheInBackground,
   queryCallsFromDb,
   CALLS_CACHE_KEY,
+  DASHBOARD_SUMMARY_CACHE_KEY,
 } from '@/lib/cache-service';
-import { cacheDel } from '@/lib/cache';
+import { cacheDel, cacheDelPrefix } from '@/lib/cache';
 import { connectToDatabase, withDbRetry } from '@/lib/db';
 import { CallModel, DeviceModel, TeamModel, UserModel } from '@/lib/models';
 import { getS3Client } from '@/lib/aws';
@@ -611,23 +612,41 @@ export async function GET(req: Request) {
  * POST /api/v1/calls - Manually add a call log (Super Admin)
  */
 export async function POST(req: Request) {
-  const auth = await requireSession(req);
+  const auth = await requireSession(req, ['SUPER_ADMIN']);
   if (!auth.ok) return auth.response;
   try {
-    await connectToDatabase();
-    const body = await req.json().catch(() => ({}));
+    const body = await req.json().catch(() => null);
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      return NextResponse.json({ message: 'Enter the call log details.' }, { status: 400 });
+    }
 
-    const rawPhone = (body.phoneNumber || body.phone || body.phoneNumberMasked || '').trim();
-    const channel = (body.channel || 'CELLULAR').toUpperCase();
+    const rawPhone = String(body.phoneNumber || body.phone || body.phoneNumberMasked || '').trim();
+    const channel = String(body.channel || 'CELLULAR').trim().toUpperCase();
     const normalized = normalizeCallContactFields(rawPhone, body.leadName || body.name);
     const formattedPhone = normalized.phoneNumber;
-    const agentName = (body.agentName || body.counselorName || 'Counselor Agent').trim();
+    if (!formattedPhone) {
+      return NextResponse.json({ message: 'Enter a valid customer phone number.' }, { status: 400 });
+    }
+
+    const agentName = String(body.agentName || body.counselorName || 'Counselor Agent').trim();
     const leadName = normalized.leadName;
-    const direction = (body.direction || 'OUTGOING').toUpperCase();
-    const status = (body.status || 'ANSWERED').toUpperCase();
-    const durationSeconds = status === 'ANSWERED' ? Math.max(0, Number(body.durationSeconds || 0)) : 0;
+    const direction = String(body.direction || 'OUTGOING').trim().toUpperCase();
+    const status = String(body.status || 'ANSWERED').trim().toUpperCase();
+    if (!agentName || !['CELLULAR', 'WHATSAPP', 'WHATSAPP_WEB'].includes(channel) ||
+      !['OUTGOING', 'INCOMING'].includes(direction) ||
+      !['ANSWERED', 'UNANSWERED', 'MISSED', 'REJECTED'].includes(status)) {
+      return NextResponse.json({ message: 'Enter a counselor and valid call type, direction, and status.' }, { status: 400 });
+    }
+
+    const durationSeconds = status === 'ANSWERED' ? Number(body.durationSeconds ?? 0) : 0;
+    if (!Number.isSafeInteger(durationSeconds) || durationSeconds < 0) {
+      return NextResponse.json({ message: 'Enter a call duration in whole seconds.' }, { status: 400 });
+    }
     const startTime = body.startTime ? new Date(body.startTime) : new Date();
     const endTime = new Date(startTime.getTime() + durationSeconds * 1000);
+    if (!Number.isFinite(endTime.getTime())) {
+      return NextResponse.json({ message: 'Enter a valid call date, time, and duration.' }, { status: 400 });
+    }
     const disposition = body.disposition || body.notes || 'Manual Call Record';
     const idempotencyKey = `MANUAL_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
 
@@ -653,7 +672,9 @@ export async function POST(req: Request) {
       isPrivate: false,
     };
 
+    await connectToDatabase();
     const createdCall = await (CallModel as any).create(newCallData);
+    cacheDelPrefix(DASHBOARD_SUMMARY_CACHE_KEY);
 
     // Update in-memory cache incrementally
     const savedCall = createdCall.toObject ? createdCall.toObject() : createdCall;

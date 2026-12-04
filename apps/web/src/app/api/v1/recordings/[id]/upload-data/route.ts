@@ -5,7 +5,8 @@ import { promises as fs } from 'fs';
 import path from 'path';
 import { getS3Client } from '@/lib/aws';
 import { PutObjectCommand } from '@aws-sdk/client-s3';
-import { patchCallInCache } from '@/lib/cache-service';
+import { patchCallInCache, DASHBOARD_SUMMARY_CACHE_KEY } from '@/lib/cache-service';
+import { cacheDelPrefix } from '@/lib/cache';
 import { scheduleCallCrmVerification } from '@/lib/pharmlly-service';
 import { requireSession } from '@/lib/require-session';
 import { findRecordingCall, getStoredRecordingId, recordingCorsPreflight } from '@/lib/recording-complete';
@@ -40,17 +41,31 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
     }
     const recordingId = getStoredRecordingId(call.audioUrl) || params.id;
 
+    if (call.recordingStatus === 'COMPLETED' && call.audioUrl && call.s3Key) {
+      return NextResponse.json({
+        success: true,
+        message: 'Audio recording already stored and linked',
+        recordingId,
+        audioUrl: call.audioUrl,
+        fileSizeBytes: 0,
+      });
+    }
+
     const arrayBuffer = await req.arrayBuffer();
     const buffer = Buffer.from(arrayBuffer);
+    if (buffer.length === 0) {
+      return NextResponse.json({ message: 'Uploaded audio file is empty (0 bytes).' }, { status: 400 });
+    }
 
     const reqContentType = req.headers.get('content-type') || '';
     const ext = reqContentType.includes('wav') ? 'wav'
               : reqContentType.includes('webm') ? 'webm'
               : reqContentType.includes('mpeg') || reqContentType.includes('mp3') ? 'mp3'
+              : reqContentType.includes('ogg') || reqContentType.includes('opus') ? 'ogg'
               : reqContentType.includes('3gp') ? '3gp'
               : reqContentType.includes('amr') ? 'amr' : 'm4a';
 
-    const contentType = reqContentType || (ext === 'wav' ? 'audio/wav' : ext === 'webm' ? 'audio/webm' : ext === 'mp3' ? 'audio/mpeg' : 'audio/m4a');
+    const contentType = reqContentType || (ext === 'wav' ? 'audio/wav' : ext === 'webm' ? 'audio/webm' : ext === 'mp3' ? 'audio/mpeg' : ext === 'ogg' ? 'audio/ogg' : 'audio/m4a');
 
     const s3Key = call.s3Key || `recordings/${recordingId}.${ext}`;
     let uploadedToS3 = false;
@@ -93,16 +108,42 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
     }
 
     const audioUrl = `/api/v1/recordings/${recordingId}/audio`;
+    const updateSet: Record<string, any> = {
+      recordingStatus: 'COMPLETED',
+      audioUrl,
+      s3Key,
+      diagnosticReason: null,
+    };
+    if (!call.status || call.status === 'UNANSWERED' || call.status === 'IN_PROGRESS') {
+      updateSet.status = 'ANSWERED';
+    }
+
     const updatedCall = await (CallModel as any).findOneAndUpdate(
-      { _id: call._id, s3Key: call.s3Key ?? null, audioUrl: call.audioUrl ?? null },
-      { $set: { recordingStatus: 'COMPLETED', audioUrl, s3Key, diagnosticReason: null } },
+      { _id: call._id, recordingStatus: { $ne: 'COMPLETED' } },
+      { $set: updateSet },
       { new: true },
     ).lean().exec();
     if (!updatedCall) {
+      const latest = await (CallModel as any).findById(call._id).lean().exec();
+      if (latest?.recordingStatus === 'COMPLETED' && latest?.audioUrl) {
+        return NextResponse.json({
+          success: true,
+          message: 'Audio recording already completed',
+          recordingId,
+          audioUrl: latest.audioUrl,
+          fileSizeBytes: buffer.length,
+        });
+      }
       return NextResponse.json({ message: 'The call recording link changed during this upload.' }, { status: 409 });
     }
 
-    await patchCallInCache(updatedCall._id.toString(), { recordingStatus: 'COMPLETED', audioUrl, s3Key }).catch(() => {});
+    await patchCallInCache(updatedCall._id.toString(), {
+      recordingStatus: 'COMPLETED',
+      audioUrl,
+      s3Key,
+      diagnosticReason: null,
+    }).catch(() => {});
+    cacheDelPrefix(DASHBOARD_SUMMARY_CACHE_KEY);
     await scheduleCallCrmVerification([updatedCall]);
 
     return NextResponse.json({

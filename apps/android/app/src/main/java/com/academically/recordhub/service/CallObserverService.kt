@@ -10,6 +10,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.provider.CallLog
+import android.provider.MediaStore
 import android.telephony.PhoneStateListener
 import android.telephony.TelephonyManager
 import android.util.Log
@@ -21,6 +22,7 @@ import com.academically.recordhub.utils.CallLogScanner
 import com.academically.recordhub.worker.CallSyncWorker
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -33,6 +35,8 @@ class CallObserverService : Service() {
     private var callStartTimeMs: Long = 0
     private var incomingNumber: String = ""
     private var callLogContentObserver: ContentObserver? = null
+    private var audioMediaContentObserver: ContentObserver? = null
+    private var mediaScanDebounceJob: Job? = null
 
     private var watchdogStarted = false
 
@@ -46,6 +50,7 @@ class CallObserverService : Service() {
         try {
             registerCallStateListener()
             registerCallLogContentObserver()
+            registerAudioMediaObserver()
             ensureWhatsAppListenerActive()
             startWatchdog()
         } catch (e: Exception) {
@@ -58,6 +63,7 @@ class CallObserverService : Service() {
             startForegroundServiceNotification()
             registerCallStateListener()
             registerCallLogContentObserver()
+            registerAudioMediaObserver()
             ensureWhatsAppListenerActive()
             startWatchdog()
         } catch (e: Exception) {
@@ -116,46 +122,82 @@ class CallObserverService : Service() {
         }
     }
 
+    private fun registerAudioMediaObserver() {
+        if (audioMediaContentObserver != null) return
+        try {
+            val hasAudioPerm = if (Build.VERSION.SDK_INT >= 33) {
+                ContextCompat.checkSelfPermission(this, android.Manifest.permission.READ_MEDIA_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED
+            } else {
+                ContextCompat.checkSelfPermission(this, android.Manifest.permission.READ_EXTERNAL_STORAGE) == android.content.pm.PackageManager.PERMISSION_GRANTED
+            }
+            if (!hasAudioPerm) return
+
+            val handler = Handler(Looper.getMainLooper())
+            audioMediaContentObserver = object : ContentObserver(handler) {
+                override fun onChange(selfChange: Boolean) {
+                    super.onChange(selfChange)
+                    // Debounce slightly so the OEM dialer finishes writing/closing the new recording file
+                    mediaScanDebounceJob?.cancel()
+                    mediaScanDebounceJob = serviceScope.launch {
+                        delay(1200)
+                        try {
+                            val linkedCount = CallLogScanner.scanRecentCallLogs(applicationContext)
+                            if (linkedCount > 0) {
+                                AppLogManager.log("SYNC", TAG, "MediaStore detected new audio; linked $linkedCount call recording(s). Uploading immediately.")
+                                CallSyncWorker.enqueueImmediateSync(applicationContext)
+                            }
+                        } catch (e: Exception) {
+                            Log.w(TAG, "Error handling audio MediaStore change: ${e.message}")
+                        }
+                    }
+                }
+            }
+            contentResolver.registerContentObserver(
+                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                true,
+                audioMediaContentObserver!!
+            )
+            AppLogManager.log("INFO", TAG, "MediaStore Audio ContentObserver registered for instant recording sync.")
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to register MediaStore Audio observer: ${e.message}")
+        }
+    }
+
     private var lastAutoScanTriggerMs: Long = 0
 
     private fun triggerAutoScanAndSync() {
         val now = System.currentTimeMillis()
-        if (now - lastAutoScanTriggerMs < 3500L) {
-            Log.d(TAG, "Skipping duplicate triggerAutoScanAndSync within 3.5s debounce window.")
+        if (now - lastAutoScanTriggerMs < 2500L) {
+            Log.d(TAG, "Skipping duplicate triggerAutoScanAndSync within 2.5s debounce window.")
             return
         }
         lastAutoScanTriggerMs = now
 
         serviceScope.launch {
             try {
-                // Short delay to allow Android telephony provider to commit duration & contact info
-                delay(2500)
+                // Fast pass (1.2s): catch call log & immediate recording
+                delay(1200)
                 val newCallsCount = CallLogScanner.scanRecentCallLogs(applicationContext)
                 AppLogManager.log("SYNC", TAG, "Auto-scanned $newCallsCount new/updated call record(s).")
+                CallSyncWorker.enqueueImmediateSync(applicationContext)
 
-                // Enqueue immediate OneTime WorkManager upload to AWS S3 / CRM API
-                val syncRequest = androidx.work.OneTimeWorkRequestBuilder<CallSyncWorker>().build()
-                androidx.work.WorkManager.getInstance(applicationContext).enqueueUniqueWork(
-                    "CallSyncWorkerOneTime",
-                    androidx.work.ExistingWorkPolicy.REPLACE,
-                    syncRequest
-                )
-                AppLogManager.log("SYNC", TAG, "Enqueued immediate CallSyncWorker for automatic server upload.")
+                // Secondary safety pass (5s later) for slow OEM dialers (Xiaomi/Vivo/Samsung/Cube ACR)
+                delay(5000)
+                val retryCount1 = CallLogScanner.scanRecentCallLogs(applicationContext)
+                if (retryCount1 > 0) {
+                    AppLogManager.log("SYNC", TAG, "Linked $retryCount1 additional recording(s) on 5s pass. Uploading immediately...")
+                    CallSyncWorker.enqueueImmediateSync(applicationContext)
+                }
 
-                // Secondary safety scan after 8s for slow OEM dialers (e.g. Vivo/Samsung/Xiaomi)
-                delay(8000)
-                val retryCount = CallLogScanner.scanRecentCallLogs(applicationContext)
-                if (retryCount > 0) {
-                    AppLogManager.log("SYNC", TAG, "Linked $retryCount additional audio recording(s) on secondary scan pass. Re-syncing...")
-                    val secondarySync = androidx.work.OneTimeWorkRequestBuilder<CallSyncWorker>().build()
-                    androidx.work.WorkManager.getInstance(applicationContext).enqueueUniqueWork(
-                        "CallSyncWorkerOneTime",
-                        androidx.work.ExistingWorkPolicy.REPLACE,
-                        secondarySync
-                    )
+                // Third safety pass (12s later) for delayed audio encoders / SAF files
+                delay(12000)
+                val retryCount2 = CallLogScanner.scanRecentCallLogs(applicationContext)
+                if (retryCount2 > 0) {
+                    AppLogManager.log("SYNC", TAG, "Linked $retryCount2 additional recording(s) on 17s pass. Uploading immediately...")
+                    CallSyncWorker.enqueueImmediateSync(applicationContext)
                 }
             } catch (e: Exception) {
-                AppLogManager.log("ERROR", TAG, "Error auto-syncing SIM calls: ${e.message}")
+                AppLogManager.log("ERROR", TAG, "Error auto-syncing calls: ${e.message}")
             }
         }
     }
@@ -302,6 +344,13 @@ class CallObserverService : Service() {
                 contentResolver.unregisterContentObserver(it)
             } catch (e: Exception) {
                 Log.e(TAG, "Error unregistering CallLog ContentObserver: ${e.message}")
+            }
+        }
+        audioMediaContentObserver?.let {
+            try {
+                contentResolver.unregisterContentObserver(it)
+            } catch (e: Exception) {
+                Log.e(TAG, "Error unregistering Audio ContentObserver: ${e.message}")
             }
         }
     }

@@ -3,10 +3,14 @@ package com.academically.recordhub.service
 import android.app.Notification
 import android.content.ComponentName
 import android.content.Context
+import android.media.AudioManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
+import android.telephony.TelephonyManager
 import android.util.Log
 import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
@@ -14,19 +18,66 @@ import androidx.work.WorkManager
 import com.academically.recordhub.data.local.AppDatabase
 import com.academically.recordhub.data.local.CallEventEntity
 import com.academically.recordhub.utils.AppLogManager
+import com.academically.recordhub.utils.CallLogScanner
+import com.academically.recordhub.utils.PhoneUtils
+import com.academically.recordhub.utils.SimCallRecordingScanner
 import com.academically.recordhub.worker.CallSyncWorker
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import java.io.File
+import java.util.concurrent.TimeUnit
 
 class WhatsAppCallNotificationListener : NotificationListenerService() {
-    private var isCallActive: Boolean = false
+    private val handler = Handler(Looper.getMainLooper())
+    private var pendingEnd: Runnable? = null
     private var activeCallNotificationKey: String? = null
-    private var activeCallNotificationId: Int = -1
-    private var callStartTimeMs: Long = 0
+    private var activeCallPackage: String? = null
+    private var timing: WhatsAppCallTiming? = null
     private var currentContactTitle: String = "WhatsApp Contact"
     private var currentCallDirection: String = "OUTGOING"
+    private var waitingForAudioCallEnd: Boolean = false
+    private var lastAudioActiveAt: Long = 0L
+    private var audioInactiveChecks: Int = 0
+
+    private val audioManager: AudioManager? by lazy {
+        getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    }
+    private val telephonyManager: TelephonyManager? by lazy {
+        getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
+    }
+
+    private val activeCallMonitor = object : Runnable {
+        override fun run() {
+            val activeTiming = timing ?: return
+            val now = System.currentTimeMillis()
+            val voipActive = isVoipAudioActive()
+            if (voipActive) {
+                lastAudioActiveAt = now
+                audioInactiveChecks = 0
+                activeTiming.observeAudioState(now, true)
+            }
+
+            scanActiveWhatsAppNotifications()
+
+            if (waitingForAudioCallEnd) {
+                if (voipActive) {
+                    handler.postDelayed(this, ACTIVE_CALL_POLL_MS)
+                    return
+                }
+                audioInactiveChecks++
+                if (audioInactiveChecks >= 2) {
+                    val endedAt = lastAudioActiveAt.takeIf { it > 0L } ?: now
+                    finishWhatsAppCall(endedAt)
+                    return
+                }
+            }
+
+            if (timing != null) {
+                handler.postDelayed(this, ACTIVE_CALL_POLL_MS)
+            }
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -51,9 +102,21 @@ class WhatsAppCallNotificationListener : NotificationListenerService() {
 
     override fun onDestroy() {
         super.onDestroy()
+        pendingEnd?.let(handler::removeCallbacks)
+        handler.removeCallbacks(activeCallMonitor)
         isConnected = false
         instance = null
         AppLogManager.log("INFO", "WhatsAppListener", "WhatsApp NotificationListenerService Destroyed.")
+    }
+
+    private fun isVoipAudioActive(): Boolean {
+        val inComm = runCatching { audioManager?.mode == AudioManager.MODE_IN_COMMUNICATION }.getOrDefault(false)
+        if (!inComm) return false
+        val cellularActive = runCatching {
+            @Suppress("DEPRECATION")
+            telephonyManager?.callState != TelephonyManager.CALL_STATE_IDLE
+        }.getOrDefault(false)
+        return !cellularActive
     }
 
     private fun scanActiveWhatsAppNotifications() {
@@ -72,12 +135,12 @@ class WhatsAppCallNotificationListener : NotificationListenerService() {
         processNotificationPosted(sbn)
     }
 
-    private fun processNotificationPosted(sbn: StatusBarNotification) {
+    private fun processNotificationPosted(sbn: StatusBarNotification, cancelPendingEnd: Boolean = true): Boolean {
         val packageName = sbn.packageName ?: ""
 
-        if (!isWhatsAppPackage(packageName)) return
+        if (!isWhatsAppPackage(packageName) || (activeCallPackage != null && activeCallPackage != packageName)) return false
 
-        val notification = sbn.notification ?: return
+        val notification = sbn.notification ?: return false
         val extras = notification.extras ?: android.os.Bundle()
 
         val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()
@@ -92,48 +155,39 @@ class WhatsAppCallNotificationListener : NotificationListenerService() {
         val template = extras.getString(Notification.EXTRA_TEMPLATE) ?: ""
 
         val combinedStr = "$title $text $subText $category $tag $template".lowercase()
+        val bodyStr = "$text $subText $category $tag $template".lowercase()
         val isOngoing = (notification.flags and Notification.FLAG_ONGOING_EVENT) != 0 ||
                 (notification.flags and Notification.FLAG_FOREGROUND_SERVICE) != 0 ||
                 (notification.flags and Notification.FLAG_NO_CLEAR) != 0
 
-        // 0. Strict exclusion of all text chats, group chats, mentions, and media notifications
+        val isCallStyle = template.contains("CallStyle", ignoreCase = true)
+        val isCategoryCall = category == Notification.CATEGORY_CALL ||
+                category.contains("call", ignoreCase = true) ||
+                category.contains("voip", ignoreCase = true)
+
+        val actions = notification.actions
+        val actionTitles = actions.orEmpty().mapNotNull { it.title?.toString()?.trim()?.lowercase() }.filter { it.isNotEmpty() }
+        val hasCallActions = actionTitles.any { actionTitle ->
+            CALL_ACTION_KEYWORDS.any { actionTitle.contains(it) }
+        }
+
+        // Strict exclusion of text chats / group chats / media summaries (never drop explicit CallStyle / CATEGORY_CALL)
         val isTextMessageTemplate = template.contains("MessagingStyle", ignoreCase = true) ||
                 template.contains("BigTextStyle", ignoreCase = true) ||
                 template.contains("InboxStyle", ignoreCase = true) ||
                 template.contains("BigPictureStyle", ignoreCase = true)
 
-        val hasTextMessagePhrase = combinedStr.contains("mentioned you") ||
-                combinedStr.contains("mention") ||
-                combinedStr.contains("group:") ||
-                combinedStr.contains("added you") ||
-                combinedStr.contains("messages") ||
-                combinedStr.contains("unread") ||
-                combinedStr.contains("reply") ||
-                combinedStr.contains("संदेश") ||
-                combinedStr.contains("photo") ||
-                combinedStr.contains("sticker") ||
-                combinedStr.contains("gif") ||
-                combinedStr.contains("document") ||
-                combinedStr.contains("pinned") ||
-                combinedStr.contains("reacted") ||
+        val hasTextMessagePhrase = bodyStr.contains("mentioned you") ||
+                bodyStr.contains("added you") ||
+                bodyStr.contains("unread") ||
+                bodyStr.contains("reacted") ||
+                bodyStr.contains("संदेश") ||
+                TEXT_MSG_SUMMARY_REGEX.containsMatchIn(bodyStr) ||
                 title.contains("messages)", ignoreCase = true)
 
-        // Only ongoing notifications with non-text templates can be live phone calls
-        if (isTextMessageTemplate || hasTextMessagePhrase || !isOngoing) {
-            return
+        if (!isOngoing || isTextMessageTemplate || (!isCallStyle && !isCategoryCall && !hasCallActions && hasTextMessagePhrase)) {
+            return false
         }
-
-        val actions = notification.actions
-        val hasCallActions = actions != null && actions.isNotEmpty() && actions.any { action ->
-            val actionTitle = action.title?.toString()?.lowercase() ?: ""
-            actionTitle.contains("decline") || actionTitle.contains("answer") || actionTitle.contains("hang up") ||
-            actionTitle.contains("mute") || actionTitle.contains("speaker") || actionTitle.contains("end call") ||
-            actionTitle.contains("reject") || actionTitle.contains("accept") || actionTitle.contains("dismiss") ||
-            actionTitle.contains("अस्वीकार") || actionTitle.contains("उत्तर") || actionTitle.contains("समाप्त") ||
-            actionTitle.contains("जवाब") || actionTitle.contains("কল") || actionTitle.contains("رد") || actionTitle.contains("رفض")
-        }
-
-        val isCallStyle = template.contains("CallStyle", ignoreCase = true)
 
         val hasExplicitCallPhrase = combinedStr.contains("whatsapp call") ||
                 combinedStr.contains("voice call") ||
@@ -157,32 +211,103 @@ class WhatsAppCallNotificationListener : NotificationListenerService() {
                 combinedStr.contains("इनकमिंग") ||
                 combinedStr.contains("आउटगोइंग")
 
-        val isCategoryCall = category == Notification.CATEGORY_CALL ||
-                category.contains("call", ignoreCase = true) ||
-                category.contains("voip", ignoreCase = true)
+        val isCallNotification = isCallStyle || isCategoryCall || hasCallActions || hasExplicitCallPhrase || tag.contains("call", ignoreCase = true)
+        if (!isCallNotification) return false
 
-        val isCallNotification = isOngoing && (isCallStyle || isCategoryCall || hasCallActions || hasExplicitCallPhrase || tag.contains("call", ignoreCase = true))
+        val now = System.currentTimeMillis()
+        val postedAt = sbn.postTime.takeIf { it in 1..now } ?: now
+        val isIncoming = combinedStr.contains("incoming") || combinedStr.contains("आगमन") || combinedStr.contains("इनकमिंग")
+        val callText = "$text $subText".lowercase()
 
-        if (isCallNotification) {
-            activeCallNotificationKey = sbn.key
-            activeCallNotificationId = sbn.id
+        val observedElapsedMs = parseElapsedDurationMs(text) ?: parseElapsedDurationMs(subText)
+        val showsChronometer = extras.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER) &&
+                !extras.getBoolean(Notification.EXTRA_CHRONOMETER_COUNT_DOWN)
 
-            if (!isCallActive) {
-                isCallActive = true
-                callStartTimeMs = System.currentTimeMillis()
+        val hasIncomingAcceptAction = actionTitles.any { t -> INCOMING_ACCEPT_ACTIONS.any { t.contains(it) } }
+        val hasDeclineAction = actionTitles.any { t -> INCOMING_DECLINE_ACTIONS.any { t.contains(it) } }
+        val hasConnectedAction = actionTitles.any { t -> CONNECTED_ACTION_KEYWORDS.any { t.contains(it) } }
 
-                currentCallDirection = if (combinedStr.contains("incoming") || combinedStr.contains("आगमन") || combinedStr.contains("इनकमिंग")) {
-                    "INCOMING"
-                } else {
-                    "OUTGOING"
-                }
+        val hasConnectedText = observedElapsedMs != null ||
+                callText.contains("ongoing") ||
+                callText.contains("in progress") ||
+                callText.contains("return to call") ||
+                callText.contains("tap to return") ||
+                callText.contains("in call") ||
+                callText.contains("connected") ||
+                callText.contains("चल रही कॉल") ||
+                ((callText.contains("voice call") || callText.contains("video call")) &&
+                        !isIncoming &&
+                        !hasIncomingAcceptAction &&
+                        !callText.contains("ringing") &&
+                        !callText.contains("calling"))
 
-                // Extract contact name or clean title
-                currentContactTitle = cleanContactTitle(title, text)
+        val isIncomingOffer = hasIncomingAcceptAction ||
+                (isIncoming && hasDeclineAction && !showsChronometer && observedElapsedMs == null && !hasConnectedText && !hasConnectedAction)
 
-                AppLogManager.log("INFO", "WhatsAppListener", "Active WhatsApp call DETECTED: $packageName ($currentContactTitle) [$currentCallDirection]")
+        val timerStart = notification.`when`
+            .takeIf {
+                !isIncomingOffer &&
+                !callText.contains("ringing") &&
+                !callText.contains("calling") &&
+                !extras.getBoolean(Notification.EXTRA_CHRONOMETER_COUNT_DOWN) &&
+                (showsChronometer || hasConnectedText || hasConnectedAction) &&
+                it in 1..(now + 5_000L)
             }
+            ?.coerceAtMost(now)
+
+        val isRinging = timerStart == null && observedElapsedMs == null && (
+                isIncomingOffer ||
+                callText.contains("ringing") ||
+                callText.contains("calling") ||
+                (isIncoming && !hasConnectedText && !hasConnectedAction)
+        )
+        val isConnected = !isRinging && (timerStart != null || observedElapsedMs != null || hasConnectedText || hasConnectedAction)
+
+        if (cancelPendingEnd) {
+            pendingEnd?.let(handler::removeCallbacks)
+            pendingEnd = null
+            waitingForAudioCallEnd = false
+            audioInactiveChecks = 0
         }
+        activeCallNotificationKey = sbn.key
+        activeCallPackage = packageName
+        val candidateTitle = cleanContactTitle(title, text)
+        if (timing == null) {
+            timing = WhatsAppCallTiming(postedAt)
+            currentCallDirection = if (isIncoming) "INCOMING" else "OUTGOING"
+            currentContactTitle = candidateTitle
+            waitingForAudioCallEnd = false
+            audioInactiveChecks = 0
+            lastAudioActiveAt = if (isVoipAudioActive()) now else 0L
+            AppLogManager.log("INFO", "WhatsAppListener", "Active WhatsApp call detected ($currentContactTitle) [$currentCallDirection].")
+            handler.removeCallbacks(activeCallMonitor)
+            handler.postDelayed(activeCallMonitor, ACTIVE_CALL_POLL_MS)
+        } else if (currentContactTitle == "WhatsApp Contact" && candidateTitle != "WhatsApp Contact") {
+            currentContactTitle = candidateTitle
+        }
+        timing?.observe(
+            postedAt = postedAt,
+            timerStart = timerStart,
+            ringing = isRinging,
+            connected = isConnected,
+            observedElapsedMs = observedElapsedMs,
+            voipAudioActive = isVoipAudioActive()
+        )
+        return true
+    }
+
+    private fun parseElapsedDurationMs(raw: String): Long? {
+        if (raw.isBlank()) return null
+        val match = ELAPSED_TIMER_REGEX.find(raw) ?: return null
+        val hStr = match.groupValues[1]
+        val mStr = match.groupValues[2]
+        val sStr = match.groupValues[3]
+        val hours = if (hStr.isNotEmpty()) hStr.toLongOrNull() ?: return null else 0L
+        val mins = mStr.toLongOrNull() ?: return null
+        val secs = sStr.toLongOrNull() ?: return null
+        if (secs >= 60L || (hStr.isNotEmpty() && mins >= 60L)) return null
+        val totalSec = (hours * 3600L) + (mins * 60L) + secs
+        return totalSec * 1000L
     }
 
     private fun cleanContactTitle(rawTitle: String, rawText: String): String {
@@ -209,49 +334,49 @@ class WhatsAppCallNotificationListener : NotificationListenerService() {
 
     override fun onNotificationRemoved(sbn: StatusBarNotification?) {
         sbn ?: return
-        val packageName = sbn.packageName ?: ""
+        if (sbn.key != activeCallNotificationKey || pendingEnd != null) return
 
-        if (isWhatsAppPackage(packageName) && isCallActive) {
-            val isTargetNotification = sbn.key == activeCallNotificationKey || 
-                                       sbn.id == activeCallNotificationId ||
-                                       sbn.notification.category == Notification.CATEGORY_CALL ||
-                                       (sbn.tag ?: "").contains("call", ignoreCase = true)
+        // Re-inspect final state of the removed notification before closing timing
+        runCatching { processNotificationPosted(sbn, cancelPendingEnd = false) }
 
-            if (!isTargetNotification) return
-
-            // Debounce: verify if any remaining active notification is still a WhatsApp call before ending call
-            val hasOtherCallNotification = try {
-                activeNotifications?.any { other ->
-                    isWhatsAppPackage(other.packageName ?: "") &&
-                    other.key != sbn.key &&
-                    (other.notification.category == Notification.CATEGORY_CALL ||
-                     (other.tag ?: "").contains("call", ignoreCase = true) ||
-                     (other.notification.actions?.any { a -> (a.title?.toString()?.lowercase() ?: "").contains("end") } == true))
+        val endedAt = System.currentTimeMillis()
+        val finish = Runnable {
+            pendingEnd = null
+            val replacement = runCatching {
+                activeNotifications?.any {
+                    it.key != sbn.key && it.packageName == sbn.packageName && processNotificationPosted(it)
                 } == true
-            } catch (e: Exception) {
-                false
-            }
+            }.getOrDefault(false)
+            if (replacement) return@Runnable
 
-            if (!hasOtherCallNotification) {
-                AppLogManager.log("INFO", "WhatsAppListener", "WhatsApp call notification REMOVED for $packageName. Finishing call tracking.")
-                finishWhatsAppCall()
+            // If WhatsApp temporarily dismissed its heads-up/ongoing notification while call audio is still live, keep tracking
+            if (isVoipAudioActive()) {
+                waitingForAudioCallEnd = true
+                lastAudioActiveAt = System.currentTimeMillis()
+                audioInactiveChecks = 0
+                timing?.observeAudioState(lastAudioActiveAt, true)
+                AppLogManager.log("INFO", "WhatsAppListener", "Notification removed while VoIP audio is still active; waiting for call audio end.")
+                return@Runnable
             }
+            finishWhatsAppCall(endedAt)
         }
+        pendingEnd = finish
+        handler.postDelayed(finish, 2200)
     }
 
-    private fun finishWhatsAppCall() {
-        if (!isCallActive) return
-        isCallActive = false
-
-        val durationSec = Math.max(1L, (System.currentTimeMillis() - callStartTimeMs) / 1000)
-        AppLogManager.log("INFO", "WhatsAppListener", "WhatsApp call FINISHED. Contact: $currentContactTitle, Duration: ${durationSec}s [$currentCallDirection]")
-
-        saveAndSyncWhatsAppCall(durationSec, currentContactTitle, currentCallDirection)
+    private fun finishWhatsAppCall(endedAt: Long) {
+        handler.removeCallbacks(activeCallMonitor)
+        waitingForAudioCallEnd = false
+        audioInactiveChecks = 0
+        lastAudioActiveAt = 0L
+        val call = timing?.finish(endedAt) ?: return
+        timing = null
         activeCallNotificationKey = null
-        activeCallNotificationId = -1
+        activeCallPackage = null
+        saveAndSyncWhatsAppCall(call, currentContactTitle, currentCallDirection)
     }
 
-    private fun saveAndSyncWhatsAppCall(durationSeconds: Long, contactName: String, direction: String) {
+    private fun saveAndSyncWhatsAppCall(call: WhatsAppCallTiming.Result, contactName: String, direction: String) {
         val context = applicationContext
         val db = AppDatabase.getInstance(context)
         val androidId = Settings.Secure.getString(context.contentResolver, Settings.Secure.ANDROID_ID) ?: "ANDROID_WHATSAPP_DEVICE"
@@ -259,45 +384,111 @@ class WhatsAppCallNotificationListener : NotificationListenerService() {
 
         // Resolve phone number from device contacts when notification only displays a saved contact name
         val rawCandidate = contactName.trim()
-        val resolvedPhone = if (com.academically.recordhub.utils.PhoneUtils.isPhoneNumberLike(rawCandidate)) {
-            com.academically.recordhub.utils.PhoneUtils.formatInternationalNumber(rawCandidate, rawCandidate)
+        val resolvedPhone = if (PhoneUtils.isPhoneNumberLike(rawCandidate)) {
+            PhoneUtils.formatInternationalNumber(rawCandidate, rawCandidate)
         } else {
-            com.academically.recordhub.utils.PhoneUtils.lookupPhoneByContactName(context, rawCandidate)
-                ?: com.academically.recordhub.utils.PhoneUtils.formatInternationalNumber(rawCandidate, rawCandidate)
+            PhoneUtils.lookupPhoneByContactName(context, rawCandidate)
+                ?: PhoneUtils.formatInternationalNumber(rawCandidate, rawCandidate)
         }
         val cleanPhone = resolvedPhone
 
         val randomSuffix = (1000..9999).random()
-        val idempotencyKey = "WA_${System.currentTimeMillis()}_${cleanPhone.hashCode()}_$randomSuffix"
-
-        val event = CallEventEntity(
-            deviceId = deviceId,
-            idempotencyKey = idempotencyKey,
-            phoneNumber = cleanPhone,
-            direction = direction,
-            status = "ANSWERED",
-            startTime = callStartTimeMs,
-            endTime = System.currentTimeMillis(),
-            durationSeconds = durationSeconds.toInt(),
-            simSlot = 0,
-            isPrivate = false,
-            recordingPath = null,
-            recordingStatus = "NONE",
-            disposition = "WhatsApp Call",
-            syncStatus = "PENDING"
-        )
+        val idempotencyKey = "WA_${call.endedAt}_${cleanPhone.hashCode()}_$randomSuffix"
 
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                db.callEventDao().insertCallEvent(event)
-                AppLogManager.log("SYNC", "WhatsAppListener", "Saved new WhatsApp call to Room DB: $cleanPhone (${durationSeconds}s) [$idempotencyKey]")
+                // Skip saving 0s transient notification flickers unless it was an actual ringing incoming/outgoing missed call
+                if (!call.answered && call.durationSeconds == 0 && call.source == "transient notification") {
+                    AppLogManager.log("INFO", "WhatsAppListener", "Ignored transient WhatsApp notification flicker (<3s, not ringing/connected).")
+                    return@launch
+                }
 
-                val syncRequest = OneTimeWorkRequestBuilder<CallSyncWorker>().build()
-                WorkManager.getInstance(context).enqueueUniqueWork(
-                    "CallSyncWorkerOneTime",
-                    ExistingWorkPolicy.REPLACE,
-                    syncRequest
+                val initialAudio = if (call.answered && call.durationSeconds > 0) {
+                    SimCallRecordingScanner.findAudioForCall(
+                        context = context,
+                        phoneNumber = cleanPhone,
+                        startTimeMs = call.startedAt,
+                        endTimeMs = call.endedAt,
+                        expectedDurationSec = call.durationSeconds,
+                        allowVoipPaths = true,
+                        contactNameHint = rawCandidate
+                    )
+                } else {
+                    null
+                }
+
+                // If Android CallLogScanner already inserted a premature WA_LOG-* entry for this call, upgrade it in place
+                val recentEvents = db.callEventDao().getEventsSince(call.startedAt - 60_000L)
+                val cleanTail = PhoneUtils.NON_DIGITS_REGEX.replace(cleanPhone, "").takeLast(10)
+                val existingWaLog = recentEvents.firstOrNull { evt ->
+                    if (!evt.idempotencyKey.startsWith("WA_LOG-")) return@firstOrNull false
+                    val delta = Math.abs(evt.startTime - call.startedAt)
+                    val evtTail = PhoneUtils.NON_DIGITS_REGEX.replace(evt.phoneNumber, "").takeLast(10)
+                    (cleanTail.length >= 7 && evtTail.length >= 7 && cleanTail == evtTail && delta <= 120_000L) || delta <= 30_000L
+                }
+
+                if (existingWaLog != null) {
+                    val bestDuration = maxOf(call.durationSeconds, existingWaLog.durationSeconds)
+                    val upgraded = existingWaLog.copy(
+                        idempotencyKey = idempotencyKey,
+                        phoneNumber = if (PhoneUtils.isPhoneNumberLike(cleanPhone)) cleanPhone else existingWaLog.phoneNumber,
+                        direction = direction,
+                        status = if (call.answered || bestDuration > 0) "ANSWERED" else "UNANSWERED",
+                        startTime = call.startedAt,
+                        endTime = call.endedAt,
+                        durationSeconds = bestDuration,
+                        recordingPath = existingWaLog.recordingPath ?: initialAudio?.absolutePath,
+                        recordingStatus = when {
+                            existingWaLog.recordingStatus == "SYNCED" -> "SYNCED"
+                            existingWaLog.recordingPath != null || (initialAudio != null && initialAudio.exists()) -> "PENDING_UPLOAD"
+                            else -> "NONE"
+                        },
+                        syncStatus = "PENDING"
+                    )
+                    db.callEventDao().updateCallEvent(upgraded)
+                } else {
+                    val event = CallEventEntity(
+                        deviceId = deviceId,
+                        idempotencyKey = idempotencyKey,
+                        phoneNumber = cleanPhone,
+                        direction = direction,
+                        status = if (call.answered) "ANSWERED" else "UNANSWERED",
+                        startTime = call.startedAt,
+                        endTime = call.endedAt,
+                        durationSeconds = call.durationSeconds,
+                        simSlot = 0,
+                        isPrivate = false,
+                        recordingPath = initialAudio?.absolutePath,
+                        recordingStatus = if (initialAudio != null && initialAudio.exists()) "PENDING_UPLOAD" else "NONE",
+                        disposition = "WhatsApp Call",
+                        syncStatus = "PENDING"
+                    )
+                    db.callEventDao().insertCallEvent(event)
+                }
+                AppLogManager.log(
+                    "SYNC",
+                    "WhatsAppListener",
+                    "Saved WhatsApp call (${call.durationSeconds}s, ${call.source}, rec=${initialAudio != null}) [$idempotencyKey]"
                 )
+
+                CallSyncWorker.enqueueImmediateSync(context)
+
+                if (call.answered && initialAudio == null) {
+                    delay(4500)
+                    val linked1 = CallLogScanner.scanRecentCallLogs(context)
+                    if (linked1 > 0) {
+                        CallSyncWorker.enqueueImmediateSync(context)
+                    } else {
+                        val delayedRetry = OneTimeWorkRequestBuilder<CallSyncWorker>()
+                            .setInitialDelay(12, TimeUnit.SECONDS)
+                            .build()
+                        WorkManager.getInstance(context).enqueueUniqueWork(
+                            "CallSyncWorkerRecordingRetry",
+                            ExistingWorkPolicy.REPLACE,
+                            delayedRetry
+                        )
+                    }
+                }
             } catch (e: Exception) {
                 AppLogManager.log("ERROR", "WhatsAppListener", "Failed to save WhatsApp call event: ${e.message}")
             }
@@ -308,10 +499,24 @@ class WhatsAppCallNotificationListener : NotificationListenerService() {
         var instance: WhatsAppCallNotificationListener? = null
         var isConnected: Boolean = false
 
+        private const val ACTIVE_CALL_POLL_MS = 1000L
+
         private val PREFIX_INCOMING_REGEX = Regex("(?i)incoming (voice|video)? ?call:?")
         private val PREFIX_OUTGOING_REGEX = Regex("(?i)outgoing (voice|video)? ?call:?")
         private val PREFIX_ONGOING_REGEX = Regex("(?i)ongoing (voice|video)? ?call:?")
         private val PREFIX_WHATSAPP_REGEX = Regex("(?i)whatsapp (voice|video)? ?call:?")
+        private val ELAPSED_TIMER_REGEX = Regex("(?:^|\\s)(?:(\\d{1,2}):)?(\\d{1,2}):(\\d{2})(?:\\s|$)")
+        private val TEXT_MSG_SUMMARY_REGEX = Regex("(?i)\\b(?:\\d+\\s+(?:new\\s+)?messages?|new messages?)\\b")
+
+        private val INCOMING_ACCEPT_ACTIONS = setOf("answer", "accept", "उत्तर", "जवाब", "কল", "رد")
+        private val INCOMING_DECLINE_ACTIONS = setOf("decline", "reject", "अस्वीकार", "رفض")
+        private val CONNECTED_ACTION_KEYWORDS = setOf(
+            "hang up", "end call", "end", "mute", "unmute", "speaker", "audio",
+            "bluetooth", "earpiece", "hold", "record", "समाप्त", "म्यूट", "स्पीकर"
+        )
+        private val CALL_ACTION_KEYWORDS = INCOMING_ACCEPT_ACTIONS + INCOMING_DECLINE_ACTIONS + CONNECTED_ACTION_KEYWORDS + setOf("dismiss")
+
+        fun isCallActive(): Boolean = instance?.timing != null
 
         fun isWhatsAppPackage(packageName: String): Boolean {
             if (packageName.isBlank()) return false
@@ -357,32 +562,9 @@ class WhatsAppCallNotificationListener : NotificationListenerService() {
             lastRebindAttemptMs = now
             try {
                 val componentName = ComponentName(context, WhatsAppCallNotificationListener::class.java)
-
-                // 1. Official Android N+ requestRebind
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                    try {
-                        requestRebind(componentName)
-                        AppLogManager.log("INFO", "WhatsAppListener", "Triggered safe notification listener requestRebind.")
-                    } catch (e: Exception) {
-                        Log.w("WhatsAppListener", "requestRebind notice: ${e.message}")
-                    }
-                }
-
-                // 2. Component toggle technique (Forces Android OS NotificationManagerService to immediately reconnect the listener)
-                val pm = context.packageManager
-                pm.setComponentEnabledSetting(
-                    componentName,
-                    android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
-                    android.content.pm.PackageManager.DONT_KILL_APP
-                )
-                pm.setComponentEnabledSetting(
-                    componentName,
-                    android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
-                    android.content.pm.PackageManager.DONT_KILL_APP
-                )
-                AppLogManager.log("INFO", "WhatsAppListener", "Notification listener component toggle rebind executed successfully.")
+                requestRebind(componentName)
             } catch (e: Exception) {
-                AppLogManager.log("WARN", "WhatsAppListener", "Error triggering robust rebind: ${e.message}")
+                Log.w("WhatsAppListener", "Notification listener rebind failed", e)
             }
         }
     }

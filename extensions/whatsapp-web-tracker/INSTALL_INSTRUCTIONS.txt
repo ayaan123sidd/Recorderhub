@@ -1,0 +1,99 @@
+╔═══════════════════════════════════════════════════════════════╗
+║                                                               ║
+║   RecordHub WhatsApp Web Call Tracker Extension              ║
+║   Version 1.0.8                                               ║
+║                                                               ║
+╚═══════════════════════════════════════════════════════════════╝
+
+📌 INSTALLATION INSTRUCTIONS
+
+1. EXTRACT THE EXTENSION
+   - Extract this ZIP file to a folder
+   - Remember the folder location
+
+2. OPEN CHROME EXTENSIONS PAGE
+   - Open Google Chrome
+   - Type in address bar: chrome://extensions/
+   - Or: Menu → More Tools → Extensions
+
+3. ENABLE DEVELOPER MODE
+   - Look for "Developer mode" toggle in TOP RIGHT
+   - Turn it ON
+
+4. LOAD THE EXTENSION
+   - Click "Load unpacked" button
+   - Browse to the extracted folder
+   - Select the folder and click "Select Folder"
+   - Extension will be installed!
+
+5. PIN THE EXTENSION (OPTIONAL)
+   - Click the puzzle piece icon 🧩 in Chrome toolbar
+   - Find "RecordHub - WhatsApp Web Call Tracker"
+   - Click the pin icon 📌 to keep it visible
+
+6. LOGIN
+   - Click the RecordHub icon in toolbar
+   - Default server is already set to: http://65.2.4.209
+   - Enter your work email
+   - Enter your password
+   - Click "Connect Extension"
+
+7. USE WHATSAPP WEB
+   - Open: https://web.whatsapp.com
+   - Login with your phone
+   - Make or receive calls
+   - Calls are automatically tracked!
+
+═══════════════════════════════════════════════════════════════
+
+⚙️ FEATURES
+
+✅ Automatically detects WhatsApp Web calls
+✅ Records call metadata (duration, contact, direction)
+✅ Captures call audio for compliance
+✅ Syncs to RecordHub dashboard in real-time
+✅ Works in background while Chrome is open
+
+═══════════════════════════════════════════════════════════════
+
+🔧 TROUBLESHOOTING
+
+ISSUE: Extension not showing up
+FIX: Make sure Developer Mode is enabled
+
+ISSUE: Can't login / Connection failed
+FIX: Check server URL is: http://65.2.4.209
+     Check your internet connection
+     Verify credentials with your admin
+
+ISSUE: Calls not being tracked
+FIX: Refresh WhatsApp Web tab
+     Click the extension icon → "Refresh" button
+     Make sure extension has permission to access WhatsApp Web
+
+ISSUE: No audio recording
+FIX: Enable "Auto-Record Audio" toggle in extension popup
+     Allow microphone permission when prompted
+     Make sure WhatsApp Web has microphone access
+
+═══════════════════════════════════════════════════════════════
+
+📞 SUPPORT
+
+If you need help:
+- Contact your RecordHub administrator
+- Email: support@your-company.com (update this)
+
+═══════════════════════════════════════════════════════════════
+
+🔐 PRIVACY & SECURITY
+
+- Only tracks calls on WhatsApp Web
+- Requires login with your work credentials
+- All data encrypted in transit
+- Compliant with company policies
+
+═══════════════════════════════════════════════════════════════
+
+Built for Academically Global Healthcare Academy
+Powered by RecordHub v1.0

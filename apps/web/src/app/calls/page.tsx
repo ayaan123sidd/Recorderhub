@@ -48,7 +48,7 @@ import {
   PhoneMissed
 } from 'lucide-react';
 import { useAudioPlayer } from '@/contexts/AudioPlayerContext';
-import { CALL_DATE_RANGE_OPTIONS, formatDateRangeSpan } from '@/lib/date-range';
+import { CALL_DATE_RANGE_OPTIONS, formatCallTime, formatDateRangeSpan } from '@/lib/date-range';
 
 const audioDurationCache = new Map<string, number>();
 
@@ -138,6 +138,17 @@ function AudioCell({ call, idx, canListen = true }: { call: any; idx: number; ca
     return <span className="text-slate-400 font-medium text-[11px]">No Recording</span>;
   }
 
+  const isBrandNewCall = isAnswered && Number(call.durationSeconds || 0) > 0 && call.recordingStatus === 'NONE' &&
+    call.startTime && (Date.now() - new Date(call.startTime).getTime()) < 45 * 1000;
+  if (isBrandNewCall) {
+    return (
+      <span className="inline-flex items-center space-x-1 text-sky-600 font-medium text-[11px] bg-sky-50 px-2 py-0.5 rounded border border-sky-200" title="Waiting for device to upload audio recording...">
+        <span className="w-1.5 h-1.5 rounded-full bg-sky-500 animate-pulse inline-block" />
+        <span>Checking...</span>
+      </span>
+    );
+  }
+
   if ((!isAnswered && !isCompletedRec) || call.recordingStatus === 'NONE' || !isCompletedRec) {
     return <span className="text-slate-400 font-medium text-[11px]">No Recording</span>;
   }
@@ -187,20 +198,14 @@ function AudioCell({ call, idx, canListen = true }: { call: any; idx: number; ca
   );
   const safePhoneForFile = (normalizedAudioContact.phoneNumber.replace(/[^a-zA-Z0-9_-]/g, '_') || 'Unknown');
   const contactName = (normalizedAudioContact.leadName || 'Unknown').replace(/[^a-zA-Z0-9_-]/g, '_');
-  const recordDate = call.startTime ? new Date(call.startTime) : new Date();
-  const dateFormatted = recordDate.toISOString().slice(0, 10);
-  const timeFormatted = recordDate.toTimeString().slice(0, 8).replace(/:/g, '-');
+  const callTime = formatCallTime(call.startTime);
+  const fileTimestamp = callTime ? callTime.replace(/[^a-zA-Z0-9]+/g, '-') : 'Unknown-Time';
   const isWaWeb = (call.channel || '').toUpperCase() === 'WHATSAPP_WEB' || (call.idempotencyKey || '').includes('WA_WEB');
   const s3ExtMatch = (call.s3Key || '').match(/\.(webm|mp3|wav|m4a|3gp)$/i);
   const fileExt = s3ExtMatch ? s3ExtMatch[1].toLowerCase() : (isWaWeb ? 'webm' : 'm4a');
-  const downloadFileName = `Recording_${contactName}_${safePhoneForFile}_${dateFormatted}_${timeFormatted}.${fileExt}`;
+  const downloadFileName = `Recording_${contactName}_${safePhoneForFile}_${fileTimestamp}.${fileExt}`;
 
-  const timeDisplayStr = recordDate.toLocaleTimeString('en-US', {
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hour12: true
-  });
+  const timeDisplayStr = callTime || 'Unavailable';
 
   const fallbackDur = (Number.isFinite(call.recordingDuration) && call.recordingDuration > 0) ? call.recordingDuration
     : (Number.isFinite(call.audioDuration) && call.audioDuration > 0) ? call.audioDuration
@@ -379,12 +384,10 @@ function SalestrailCallsInner() {
       });
 
       if (res.ok) {
-        const data = await res.json();
-        const created = data.call || payload;
-        setCallsList((prev) => [created, ...prev]);
         setIsAddCallModalOpen(false);
         setCallsToast({ message: `Successfully added call log for ${payload.leadName || payload.phoneNumber}!`, type: 'success' });
         setTimeout(() => setCallsToast(null), 4000);
+        void fetchCalls();
       } else {
         const errData = await res.json().catch(() => ({}));
         alert(errData.message || 'Failed to add call record');
@@ -910,19 +913,34 @@ function SalestrailCallsInner() {
     };
   }, []);
 
+  const hasActiveRecordingSync = useMemo(() => {
+    const now = Date.now();
+    return callsList.some((call) => {
+      const status = (call.status || '').toUpperCase();
+      if (status === 'IN_PROGRESS' || status === 'CALLING' || call.recordingStatus === 'PENDING_UPLOAD') {
+        return true;
+      }
+      if (status === 'ANSWERED' && Number(call.durationSeconds || 0) > 0 && call.recordingStatus === 'NONE' && call.startTime) {
+        return now - new Date(call.startTime).getTime() < 60_000;
+      }
+      return false;
+    });
+  }, [callsList]);
+
   useEffect(() => {
     const refresh = () => {
       if (document.visibilityState === 'visible') {
         void fetchCalls(undefined, undefined, undefined, undefined, true);
       }
     };
-    const interval = setInterval(refresh, 5000);
+    const intervalMs = hasActiveRecordingSync ? 2000 : 5000;
+    const interval = setInterval(refresh, intervalMs);
     document.addEventListener('visibilitychange', refresh);
     return () => {
       clearInterval(interval);
       document.removeEventListener('visibilitychange', refresh);
     };
-  }, [canVerifyCrm, counselorsList]);
+  }, [canVerifyCrm, counselorsList, hasActiveRecordingSync]);
 
   const handleAssignCounselor = async (deviceId: string, newCounselorName: string) => {
     if (!deviceId || !newCounselorName) return;
@@ -1466,7 +1484,7 @@ function SalestrailCallsInner() {
         alert('No call records match the current filter selection to export.');
         return;
       }
-      const headers = ['User', 'Phone Number', 'Name', 'Type', 'Call Time', 'Direction', 'Status', 'Duration'];
+      const headers = ['User', 'Phone Number', 'Name', 'Type', 'Call Time (IST)', 'Direction', 'Status', 'Duration'];
       const rows = exportCalls.map((c: any) => {
         const isAns = (c.status || 'ANSWERED').toUpperCase() === 'ANSWERED';
         const durSec = isAns ? Number(c.durationSeconds || 0) : 0;
@@ -1492,7 +1510,7 @@ function SalestrailCallsInner() {
           normalizedCsvContact.phoneNumber || 'Unknown',
           normalizedCsvContact.leadName,
           isWaWeb ? 'WhatsApp Web' : (isWa ? 'WhatsApp' : 'SIM'),
-          c.startTime ? new Date(c.startTime).toLocaleString() : '',
+          formatCallTime(c.startTime),
           direction === 'INCOMING' ? 'Inbound' : direction === 'OUTGOING' ? 'Outbound' : 'Unknown',
           isAns ? 'Answered' : 'Unanswered',
           durSec > 0 ? `${Math.floor(durSec / 60)}m:${durSec % 60}s` : '0s',
@@ -1998,7 +2016,7 @@ function SalestrailCallsInner() {
                   {renderSortHeader('name', 'Client Name')}
                   {renderSortHeader('phone', 'Client Number')}
                   {renderSortHeader('type', 'Type')}
-                  {renderSortHeader('startTime', 'Call Time')}
+                  {renderSortHeader('startTime', 'Call Time (IST)')}
                   {renderSortHeader('direction', 'Direction')}
                   {renderSortHeader('status', 'Status')}
                   {renderSortHeader('duration', 'Duration')}
@@ -2091,15 +2109,7 @@ function SalestrailCallsInner() {
                     const cleanPhone = normalizedRow.phoneNumber;
                     const contactName = normalizedRow.leadName;
                     const counselor = resolveCounselorProfile(call);
-                    const startTimeStr = call.startTime ? new Date(call.startTime).toLocaleString('en-US', {
-                      month: '2-digit',
-                      day: '2-digit',
-                      year: 'numeric',
-                      hour: '2-digit',
-                      minute: '2-digit',
-                      second: '2-digit',
-                      hour12: false
-                    }) : '08/08/2026 23:15:56';
+                    const startTimeStr = formatCallTime(call.startTime) || 'Unavailable';
 
                     const isRecentLive = call.startTime ? (Date.now() - new Date(call.startTime).getTime()) < 15 * 60 * 1000 : false;
                     const hasRecordedDuration = Number(call.durationSeconds || 0) > 0;
@@ -2115,7 +2125,7 @@ function SalestrailCallsInner() {
                     let calculatedDuration = Number(call.durationSeconds || 0);
                     if (isOngoing && call.startTime) {
                       calculatedDuration = Math.max(0, Math.floor((Date.now() - new Date(call.startTime).getTime()) / 1000));
-                    } else if (calculatedDuration === 0 && call.startTime && call.endTime) {
+                    } else if (call.durationSeconds == null && !isWhatsApp && call.startTime && call.endTime) {
                       const diffSec = Math.round((new Date(call.endTime).getTime() - new Date(call.startTime).getTime()) / 1000);
                       if (diffSec > 0) calculatedDuration = diffSec;
                     }

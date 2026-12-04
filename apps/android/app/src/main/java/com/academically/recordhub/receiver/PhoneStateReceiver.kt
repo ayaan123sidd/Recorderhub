@@ -3,7 +3,6 @@ package com.academically.recordhub.receiver
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.os.Build
 import android.telephony.TelephonyManager
 import android.util.Log
 import androidx.work.ExistingWorkPolicy
@@ -22,7 +21,7 @@ class PhoneStateReceiver : BroadcastReceiver() {
 
         val stateStr = intent.getStringExtra(TelephonyManager.EXTRA_STATE)
         val incomingNumber = intent.getStringExtra(TelephonyManager.EXTRA_INCOMING_NUMBER) ?: ""
-        
+
         Log.i(TAG, "PhoneStateReceiver received state: $stateStr for number: $incomingNumber")
 
         val prefs = context.getSharedPreferences("recordhub_prefs", Context.MODE_PRIVATE)
@@ -38,26 +37,17 @@ class PhoneStateReceiver : BroadcastReceiver() {
             }
         } catch (_: Exception) {}
 
-        // 2. When call ends (IDLE state), delegate scan & sync immediately to WorkManager.
-        // NOTE: Never call startForegroundService from a background BroadcastReceiver (causes Android 12+ FGS crashes / ANRs).
-        // NOTE: Never execute heavy disk/audio scanning inside onReceive or goAsync (causes BroadcastQueue timeout ANRs).
+        // 2. When call ends (IDLE state), delegate scan & sync immediately to WorkManager without cancelling active uploads.
         if (stateStr == TelephonyManager.EXTRA_STATE_IDLE) {
             AppLogManager.log("SYNC", TAG, "SIM Call ended (IDLE detected via BroadcastReceiver). Enqueuing CallSyncWorker...")
 
             try {
-                // Pass 1: Run after 2.5s (allowing Android telephony provider & OEM dialers on Xiaomi/Samsung/Vivo to finish writing audio)
-                val primarySync = OneTimeWorkRequestBuilder<CallSyncWorker>()
-                    .setInitialDelay(2500, java.util.concurrent.TimeUnit.MILLISECONDS)
-                    .build()
-                WorkManager.getInstance(context.applicationContext).enqueueUniqueWork(
-                    "CallSyncWorkerOneTime",
-                    ExistingWorkPolicy.REPLACE,
-                    primarySync
-                )
+                // Pass 1: Run after 1.5s for fast call & recording sync
+                CallSyncWorker.enqueueImmediateSync(context, initialDelayMs = 1500L)
 
-                // Pass 2: Secondary safety pass after 10s for slow OEM encoders
+                // Pass 2: Secondary safety pass after 9s for slow OEM encoders
                 val secondarySync = OneTimeWorkRequestBuilder<CallSyncWorker>()
-                    .setInitialDelay(10, java.util.concurrent.TimeUnit.SECONDS)
+                    .setInitialDelay(9, java.util.concurrent.TimeUnit.SECONDS)
                     .build()
                 WorkManager.getInstance(context.applicationContext).enqueueUniqueWork(
                     "CallSyncWorkerSecondary",

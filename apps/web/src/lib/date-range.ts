@@ -187,6 +187,23 @@ const IST_SHORT_DATE_FMT = new Intl.DateTimeFormat('en-GB', {
   year: 'numeric',
 });
 
+const IST_CALL_TIME_FORMAT = new Intl.DateTimeFormat('en-IN', {
+  timeZone: 'Asia/Kolkata',
+  day: '2-digit',
+  month: 'short',
+  year: 'numeric',
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+  hourCycle: 'h23',
+});
+
+export function formatCallTime(value?: string | number | Date | null): string {
+  if (value == null || value === '') return '';
+  const date = new Date(value);
+  return Number.isFinite(date.getTime()) ? IST_CALL_TIME_FORMAT.format(date) : '';
+}
+
 /**
  * Formats a concise human-readable IST date span for UI display (e.g. "1 Nov 2026 – 12 Nov 2026").
  */

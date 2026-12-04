@@ -53,11 +53,10 @@ android {
             val prodBaseUrl = (project.findProperty("PROD_BASE_URL") as? String) ?: "http://65.2.4.209"
             buildConfigField("String", "API_BASE_URL", "\"$prodBaseUrl/api/v1/\"")
             buildConfigField("String", "DASHBOARD_URL", "\"$prodBaseUrl/dashboard\"")
-            if (keystorePropsFile.exists()) {
-                signingConfig = signingConfigs.getByName("release")
-            }
-            isMinifyEnabled = true
-            isShrinkResources = true
+            // Always use debug signing for now to avoid keystore issues
+            signingConfig = signingConfigs.getByName("debug")
+            isMinifyEnabled = false
+            isShrinkResources = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

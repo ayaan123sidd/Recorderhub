@@ -132,7 +132,10 @@ export async function findAndVerifyS3Object(
   recordingId: string,
   preferredKey?: string | null,
 ): Promise<{ key: string; contentType?: string; contentLength?: number } | null> {
-  const candidates = preferredKey ? [preferredKey] : buildS3CandidateKeys(recordingId);
+  const candidates = Array.from(new Set([
+    ...(preferredKey ? [preferredKey] : []),
+    ...buildS3CandidateKeys(recordingId, preferredKey),
+  ]));
   for (const key of candidates) {
     try {
       const head = await s3Info.client.send(new HeadObjectCommand({ Bucket: s3Info.bucket, Key: key }));
@@ -176,24 +179,21 @@ export async function completeRecordingUpload(input: CompleteUploadInput): Promi
   const storedRecordingId = getStoredRecordingId(existingCall.audioUrl) || recordingId || callId!;
   const audioUrl = `/api/v1/recordings/${storedRecordingId}/audio`;
   let resolvedS3Key = existingCall.s3Key || s3Key || undefined;
-  const currentLink = {
-    _id: existingCall._id,
-    audioUrl: existingCall.audioUrl ?? null,
-    s3Key: existingCall.s3Key ?? null,
-  };
   const s3Info = getS3Client();
   if (s3Info) {
     const verified = await findAndVerifyS3Object(s3Info, storedRecordingId, resolvedS3Key);
     if (!verified) {
-      await (CallModel as any).updateOne(
-        currentLink,
-        {
-          $set: {
-            recordingStatus: 'FAILED',
-            diagnosticReason: 'Audio object missing or 0 bytes in storage',
+      if (existingCall.recordingStatus !== 'COMPLETED') {
+        await (CallModel as any).updateOne(
+          { _id: existingCall._id, recordingStatus: { $ne: 'COMPLETED' } },
+          {
+            $set: {
+              recordingStatus: 'FAILED',
+              diagnosticReason: 'Audio object missing or 0 bytes in storage',
+            },
           },
-        },
-      ).catch(() => {});
+        ).catch(() => {});
+      }
       return {
         ok: false,
         status: 404,
@@ -205,6 +205,21 @@ export async function completeRecordingUpload(input: CompleteUploadInput): Promi
       };
     }
     resolvedS3Key = verified.key;
+  }
+
+  // Idempotent shortcut if already completed with this recording
+  if (existingCall.recordingStatus === 'COMPLETED' && existingCall.audioUrl === audioUrl && (!resolvedS3Key || existingCall.s3Key === resolvedS3Key)) {
+    return {
+      ok: true,
+      status: 200,
+      body: {
+        success: true,
+        message: 'Recording upload already completed',
+        audioUrl,
+        s3Key: resolvedS3Key || null,
+        callId: existingCall.idempotencyKey,
+      },
+    };
   }
 
   // 3. Mark Call record COMPLETED atomically (idempotent)
@@ -219,7 +234,14 @@ export async function completeRecordingUpload(input: CompleteUploadInput): Promi
   }
 
   const updated = await (CallModel as any).findOneAndUpdate(
-    currentLink,
+    {
+      _id: existingCall._id,
+      $or: [
+        { recordingStatus: { $ne: 'COMPLETED' } },
+        { s3Key: resolvedS3Key ?? null },
+        { audioUrl },
+      ],
+    },
     { $set: updateSet },
     { new: true },
   ).lean().exec();

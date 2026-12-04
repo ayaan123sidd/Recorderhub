@@ -63,15 +63,16 @@ export async function POST(req: Request) {
       ? counselorName.trim().replace(/\s+/g, '_').replace(/[^a-zA-Z0-9_-]/g, '')
       : (counselorEmail ? counselorEmail.split('@')[0].replace(/[._]/g, '_').replace(/[^a-zA-Z0-9_-]/g, '') : (deviceId ? deviceId.replace(/[^a-zA-Z0-9_-]/g, '_') : 'AGENT'));
 
-    const linkedRecordingId = call.s3Key ? getStoredRecordingId(call.audioUrl) : undefined;
+    const linkedRecordingId = call.s3Key ? (getStoredRecordingId(call.audioUrl) || call.s3Key.split('/').pop()?.replace(/\.[^/.]+$/, '')) : undefined;
     const recordingId = linkedRecordingId || `${counselorFolder}_${cleanPhone}_${dateStr}_${uniqueSuffix}`;
     const ext = mimeType?.includes('mpeg') || mimeType?.includes('mp3') ? 'mp3'
               : mimeType?.includes('wav') ? 'wav'
               : mimeType?.includes('webm') ? 'webm'
+              : mimeType?.includes('ogg') || mimeType?.includes('opus') ? 'ogg'
               : mimeType?.includes('3gpp') || mimeType?.includes('3gp') ? '3gp'
               : mimeType?.includes('amr') ? 'amr' : 'm4a';
 
-    const s3Key = linkedRecordingId ? call.s3Key : `recordings/${counselorFolder}/${recordingId}.${ext}`;
+    const s3Key = call.s3Key || `recordings/${counselorFolder}/${recordingId}.${ext}`;
     const audioUrl = `/api/v1/recordings/${recordingId}/audio`;
 
     const fallbackUploadUrl = getRecordingFallbackUploadUrl(req, recordingId);
@@ -84,7 +85,7 @@ export async function POST(req: Request) {
         const command = new PutObjectCommand({
           Bucket: s3Info.bucket,
           Key: s3Key,
-          ContentType: mimeType || (ext === 'wav' ? 'audio/wav' : ext === 'mp3' ? 'audio/mpeg' : ext === 'webm' ? 'audio/webm' : 'audio/m4a'),
+          ContentType: mimeType || (ext === 'wav' ? 'audio/wav' : ext === 'mp3' ? 'audio/mpeg' : ext === 'webm' ? 'audio/webm' : ext === 'ogg' ? 'audio/ogg' : 'audio/m4a'),
         });
 
         // Generate 15-minute AWS S3 presigned URL for direct APK upload
@@ -96,13 +97,24 @@ export async function POST(req: Request) {
       }
     }
 
+    if (call.recordingStatus === 'COMPLETED' && call.audioUrl && call.s3Key) {
+      return NextResponse.json({
+        recordingId,
+        s3Key: call.s3Key,
+        bucket: s3Info?.bucket || 'academically-recorderhub',
+        presignedPutUrl,
+        fallbackUploadUrl,
+      });
+    }
+
     const update = {
-      recordingStatus: linkedRecordingId && call.recordingStatus === 'COMPLETED' ? 'COMPLETED' : 'PENDING_UPLOAD',
+      recordingStatus: 'PENDING_UPLOAD',
       audioUrl,
       s3Key,
+      diagnosticReason: null,
     };
     const updatedCall = await (CallModel as any).findOneAndUpdate(
-      { _id: call._id, s3Key: call.s3Key ?? null, audioUrl: call.audioUrl ?? null, recordingStatus: call.recordingStatus ?? null },
+      { _id: call._id, recordingStatus: { $ne: 'COMPLETED' } },
       { $set: update },
       { new: true },
     ).exec();

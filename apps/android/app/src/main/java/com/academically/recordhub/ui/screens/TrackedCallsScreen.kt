@@ -93,7 +93,7 @@ fun TrackedCallsScreen(
             // 1. Shared Stitch App Header
             com.academically.recordhub.ui.components.RecordHubTopBar(
                 title = "Call History",
-                subtitle = "Counselor SIM 1 & WhatsApp activity"
+                subtitle = "Counselor SIM and WhatsApp activity"
             )
 
             Column(
@@ -537,7 +537,7 @@ private fun CallHistoryItemCard(
                             color = colors.surfaceContainer
                         ) {
                             Text(
-                                text = if (call.simSlot == 0) "SIM 1" else "SIM 2",
+                                text = if (call.simSlot >= 0) "SIM ${call.simSlot + 1}" else "SIM",
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = colors.accent,

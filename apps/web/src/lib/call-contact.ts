@@ -7,16 +7,6 @@ const PLACEHOLDER_CONTACT_NAMES = new Set([
   'no number',
 ]);
 
-export const INBOUND_CALL_DIRECTIONS = ['INCOMING', 'INBOUND', 'MISSED', 'REJECTED', 'BLOCKED'];
-export const OUTBOUND_CALL_DIRECTIONS = ['OUTGOING', 'OUTBOUND'];
-
-export function getCallDirection(raw?: string | null): 'INCOMING' | 'OUTGOING' | null {
-  const direction = (raw || '').trim().toUpperCase();
-  if (INBOUND_CALL_DIRECTIONS.includes(direction)) return 'INCOMING';
-  if (OUTBOUND_CALL_DIRECTIONS.includes(direction)) return 'OUTGOING';
-  return null;
-}
-
 export function stripPhoneDecorators(raw?: string | null): string {
   return String(raw || '')
     .replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g, '')
@@ -32,7 +22,7 @@ export function isPhoneNumberLike(raw?: string | null): boolean {
   if (!s || PLACEHOLDER_CONTACT_NAMES.has(s.toLowerCase()) || /^(?:ic|wds)[-_]/i.test(s)) {
     return false;
   }
-  if (!/^\+?[\d\s().-]+$/.test(s) || /@lid\s*$/i.test(raw || '')) return false;
+  if (/[a-zA-Z]/.test(s)) return false;
   const digits = s.replace(/\D/g, '');
   return digits.length >= 7 && digits.length <= 15;
 }
@@ -42,7 +32,7 @@ export function isUsableContactName(raw?: string | null): boolean {
   if (!s || PLACEHOLDER_CONTACT_NAMES.has(s.toLowerCase()) || /^(?:ic|wds)[-_]/i.test(s)) {
     return false;
   }
-  return /\p{L}/u.test(stripPhoneDecorators(s)) && !isPhoneNumberLike(s);
+  return !isPhoneNumberLike(s);
 }
 
 /**
@@ -51,7 +41,7 @@ export function isUsableContactName(raw?: string | null): boolean {
  */
 export function formatDisplayPhoneNumber(rawPhone?: string | null): string {
   if (!rawPhone) return '';
-  const trimmed = stripPhoneDecorators(rawPhone).replace(/^00(?=\d)/, '+');
+  const trimmed = stripPhoneDecorators(rawPhone);
   if (!trimmed) return '';
   if (/[a-zA-Z]/.test(trimmed)) return '';
 
@@ -96,7 +86,7 @@ export function normalizeCallContactFields(
   const cleanCrmName = String(crmLeadName || '').trim();
 
   let phoneNumber = '';
-  if (isPhoneNumberLike(rawPhone)) {
+  if (isPhoneNumberLike(cleanPhoneInput)) {
     phoneNumber = formatDisplayPhoneNumber(cleanPhoneInput) || cleanPhoneInput;
   } else if (isPhoneNumberLike(cleanNameInput)) {
     const strippedName = stripPhoneDecorators(cleanNameInput);
@@ -117,21 +107,4 @@ export function normalizeCallContactFields(
     phoneNumberMasked: phoneNumber,
     leadName,
   };
-}
-
-export function getCallClientContact(call: {
-  phoneNumber?: string | null;
-  phoneNumberMasked?: string | null;
-  phone?: string | null;
-  leadName?: string | null;
-  name?: string | null;
-  crmLeadName?: string | null;
-}) {
-  const phoneFields = [call.phoneNumber, call.phoneNumberMasked, call.phone];
-  const nameFields = [call.leadName, call.name];
-  return normalizeCallContactFields(
-    [...phoneFields, ...nameFields].find(isPhoneNumberLike),
-    [...nameFields, ...phoneFields].find(isUsableContactName),
-    call.crmLeadName,
-  );
 }

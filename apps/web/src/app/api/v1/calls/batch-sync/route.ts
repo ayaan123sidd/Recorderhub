@@ -3,22 +3,18 @@ import { connectToDatabase } from '@/lib/db';
 import { CallModel, DeviceModel, UserModel } from '@/lib/models';
 import {
   updateCallsCacheWithNewBatch,
+  isPhoneNumberLike,
   normalizeCallContactFields,
   patchCallInCache,
-  DASHBOARD_SUMMARY_CACHE_KEY,
 } from '@/lib/cache-service';
-import { cacheDelPrefix } from '@/lib/cache';
 import { getS3Client } from '@/lib/aws';
 import { PutObjectCommand } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
-import { crmCallProjection, getCanonicalPhoneKey, scheduleCallCrmVerification, unverifiedCrmCallFields } from '@/lib/pharmlly-service';
-import { getCallClientContact } from '@/lib/call-contact';
-import { getRecordingFallbackUploadUrl, getStoredRecordingId } from '@/lib/recording-complete';
+import { verifyPhoneNumberWithCache } from '@/lib/pharmlly-service';
 import { requireSession } from '@/lib/require-session';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
-export const maxDuration = 45;
 
 export async function OPTIONS() {
   return new NextResponse(null, {
@@ -37,7 +33,6 @@ export async function POST(req: Request) {
     const auth = await requireSession(req);
     if (!auth.ok) return auth.response;
   }
-  let callsChanged = false;
   try {
     await connectToDatabase();
     const body = await req.json().catch(() => ({}));
@@ -47,7 +42,7 @@ export async function POST(req: Request) {
     // Mark any finished uploads confirmed by batch payload
     if (completedRecordingIds.length > 0) {
       try {
-        const result = await (CallModel as any).updateMany(
+        await (CallModel as any).updateMany(
           {
             $or: [
               { idempotencyKey: { $in: completedRecordingIds } },
@@ -56,7 +51,6 @@ export async function POST(req: Request) {
           },
           { $set: { recordingStatus: 'COMPLETED' } }
         );
-        callsChanged = result.modifiedCount > 0;
       } catch (markErr) {
         console.warn('Error marking completed recordings in batch-sync:', markErr);
       }
@@ -75,7 +69,7 @@ export async function POST(req: Request) {
     const syncedIds: string[] = [];
     const duplicates: string[] = [];
     const newlyCreatedDocs: any[] = [];
-    const callsToVerify = new Map<string, any>();
+    const updatedPhoneNumbers: string[] = [];
     const uploadUrls: Array<{
       idempotencyKey: string;
       recordingId: string;
@@ -87,21 +81,20 @@ export async function POST(req: Request) {
 
     // 1. Pre-fetch existing keys and counselor account creation dates in bulk queries
     const incomingKeys = callEvents.map((e: any) => e.idempotencyKey).filter(Boolean);
+    const existingCalls = await (CallModel as any).find(
+      { idempotencyKey: { $in: incomingKeys } },
+      { idempotencyKey: 1, _id: 1, agentName: 1, phoneNumber: 1, leadName: 1, crmLeadName: 1, s3Key: 1, audioUrl: 1, recordingStatus: 1, status: 1, durationSeconds: 1, endTime: 1 }
+    ).lean().exec();
+    const existingKeyMap = new Map<string, any>(existingCalls.map((c: any) => [c.idempotencyKey, c]));
+
     const counselorEmails = Array.from(new Set(callEvents.map((e: any) => (e.counselorEmail || e.email || '').trim().toLowerCase()).filter(Boolean)));
     const emailRegexList = counselorEmails.map((em: string) => new RegExp(`^${em.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i'));
-    const [existingCalls, userAccounts] = await Promise.all([
-      (CallModel as any).find(
-        { idempotencyKey: { $in: incomingKeys } },
-        `idempotencyKey agentName s3Key audioUrl recordingStatus status durationSeconds endTime ${crmCallProjection}`
-      ).lean().exec(),
-      counselorEmails.length > 0
-        ? (UserModel as any).find(
-            { email: { $in: emailRegexList } },
-            { email: 1, createdAt: 1, isActive: 1 }
-          ).lean().exec()
-        : [],
-    ]);
-    const existingKeyMap = new Map<string, any>(existingCalls.map((c: any) => [c.idempotencyKey, c]));
+    const userAccounts = counselorEmails.length > 0
+      ? await (UserModel as any).find(
+          { email: { $in: emailRegexList } },
+          { email: 1, createdAt: 1, isActive: 1 }
+        ).lean().exec()
+      : [];
 
     if (counselorEmails.length > 0 && (!userAccounts || userAccounts.length === 0)) {
       return NextResponse.json(
@@ -118,14 +111,16 @@ export async function POST(req: Request) {
     }
 
     const s3Info = getS3Client();
+    const host = req.headers.get('host') || 'localhost:3000';
+    const isLocal = host.includes('localhost') || host.includes('127.0.0.1') || host.includes('10.0.2.2');
+    const protocol = isLocal ? 'http' : 'https';
+
     for (const evt of callEvents) {
       if (!evt || !evt.idempotencyKey) continue;
 
-      // Reject text/chat message notification noise without dropping real calls whose contact name contains "message"
-      const rawContactText = `${evt.phoneNumber || ''} ${evt.leadName || ''}`.toLowerCase();
-      const isCallDisposition = /call/i.test(evt.disposition || '');
-      const hasExplicitNonCall = !isCallDisposition && /\b(?:message|messages|chat|unread)\b/i.test(`${rawContactText} ${evt.disposition || ''}`);
-      if (hasExplicitNonCall || (isCallDisposition && /\b\d+\s+(?:new\s+)?messages?\b|\bunread\b|\bmentioned you\b|\bgroup:/i.test(rawContactText))) {
+      // Reject text/chat message notifications
+      const fullTextStr = `${evt.phoneNumber || ''} ${evt.leadName || ''} ${evt.disposition || ''}`.toLowerCase();
+      if (fullTextStr.includes('message') || fullTextStr.includes('messages') || fullTextStr.includes('chat') || fullTextStr.includes('unread')) {
         syncedIds.push(evt.idempotencyKey);
         continue;
       }
@@ -148,40 +143,30 @@ export async function POST(req: Request) {
         deviceUpdates.set(evt.deviceId, { agentName: resolvedAgentName, email: email || '' });
       }
 
-      // Helper function to generate (or refresh) S3 Presigned URL for direct APK upload
-      const generatePresignedUploadInfo = async (
-        key: string,
-        deviceIdVal: string,
-        mimeTypeVal?: string,
-        existingS3Key?: string | null,
-        existingAudioUrl?: string | null,
-      ) => {
+      // Helper function to generate S3 Presigned URL for direct APK upload
+      const generatePresignedUploadInfo = async (key: string, deviceIdVal: string, mimeTypeVal?: string) => {
         const rawDigits = (key || '').replace(/\D/g, '');
         const cleanP = rawDigits.length >= 10 ? rawDigits.slice(-10) : 'CALL';
         const dateString = evtStartTime.toISOString().replace(/\D/g, '').slice(0, 14);
         const uniqueSuffix = Math.random().toString(36).substring(2, 6);
-
+        
         // Format folder name with the Counselor Name as seen on Web Dashboard
         const counselorFolder = (resolvedAgentName && resolvedAgentName !== 'Counselor Agent')
           ? resolvedAgentName.trim().replace(/\s+/g, '_').replace(/[^a-zA-Z0-9_-]/g, '')
           : (email ? email.split('@')[0].replace(/[._]/g, '_').replace(/[^a-zA-Z0-9_-]/g, '') : (deviceIdVal ? deviceIdVal.replace(/[^a-zA-Z0-9_-]/g, '_') : 'AGENT'));
 
-        const reusedRecId = existingS3Key
-          ? (getStoredRecordingId(existingAudioUrl) || existingS3Key.split('/').pop()?.replace(/\.[^/.]+$/, ''))
-          : undefined;
-        const recId = reusedRecId || `${counselorFolder}_${cleanP}_${dateString}_${uniqueSuffix}`;
+        const recId = `${counselorFolder}_${cleanP}_${dateString}_${uniqueSuffix}`;
 
         const mime = mimeTypeVal || 'audio/mp4';
         const ext = mime.includes('mpeg') || mime.includes('mp3') ? 'mp3'
                   : mime.includes('wav') ? 'wav'
                   : mime.includes('webm') ? 'webm'
                   : mime.includes('3gpp') || mime.includes('3gp') ? '3gp'
-                  : mime.includes('ogg') || mime.includes('opus') ? 'ogg'
                   : mime.includes('amr') ? 'amr' : 'm4a';
 
-        const s3KeyTarget = existingS3Key || `recordings/${counselorFolder}/${recId}.${ext}`;
+        const s3KeyTarget = `recordings/${counselorFolder}/${recId}.${ext}`;
         const audioUrlTarget = `/api/v1/recordings/${recId}/audio`;
-        const fallbackUrl = getRecordingFallbackUploadUrl(req, recId);
+        const fallbackUrl = `${protocol}://${host}/api/v1/recordings/${recId}/upload-data`;
 
         let presignedUrl = fallbackUrl;
         if (s3Info) {
@@ -219,70 +204,49 @@ export async function POST(req: Request) {
                            (evt.idempotencyKey || '').startsWith('WA_');
 
       if (existingKeyMap.has(evt.idempotencyKey)) {
+        duplicates.push(evt.idempotencyKey);
         const existingDoc = existingKeyMap.get(evt.idempotencyKey);
         const updateFields: any = {};
-        let uploadInfo: Awaited<ReturnType<typeof generatePresignedUploadInfo>> | null = null;
 
         const isExistingAnswered = (existingDoc?.status || '').toUpperCase() === 'ANSWERED';
-        const existingDuration = Number(existingDoc?.durationSeconds || 0);
-        const isExistingFinished = isExistingAnswered || Boolean(existingDoc?.endTime) || existingDuration > 0 || (existingDoc?.recordingStatus === 'COMPLETED');
-        const isAndroidCall = !isWaWebEvt && /^(SYS-LOG-|WA_|WA_LOG-)/.test(evt.idempotencyKey);
-        const status = (evt.status || '').toUpperCase();
-        const hasFinalAndroidTiming = isAndroidCall && evt.endTime &&
-          ['ANSWERED', 'UNANSWERED'].includes(status) && Number.isSafeInteger(evt.durationSeconds) && evt.durationSeconds >= 0;
+        const isExistingFinished = isExistingAnswered || Boolean(existingDoc?.endTime) || (Number(existingDoc?.durationSeconds || 0) > 0) || (existingDoc?.recordingStatus === 'COMPLETED');
 
-        let resolvedDuration = typeof evt.durationSeconds === 'number' ? evt.durationSeconds : 0;
-        if (status === 'ANSWERED' && resolvedDuration <= 0 && evt.endTime) {
-          const elapsed = Math.round((new Date(evt.endTime).getTime() - evtStartTime.getTime()) / 1000);
-          if (elapsed > 0) resolvedDuration = elapsed;
-        }
-
-        // Never downgrade an already completed/answered call back to IN_PROGRESS or 0s/1s stub
+        // Never downgrade an already completed/answered call back to IN_PROGRESS
         if (evt.status) {
-          if (isExistingAnswered && existingDuration > 1 && (status !== 'ANSWERED' || resolvedDuration <= 1)) {
-            // Preserve valid answered duration
-          } else if (!isExistingFinished || status !== 'IN_PROGRESS') {
+          if (!isExistingFinished || evt.status.toUpperCase() !== 'IN_PROGRESS') {
             updateFields.status = evt.status;
           }
         }
 
-        if (!(isExistingAnswered && existingDuration > 1 && (status !== 'ANSWERED' || resolvedDuration <= 1))) {
-          if (resolvedDuration > 0 && (resolvedDuration > existingDuration || existingDuration <= 1)) {
-            updateFields.durationSeconds = resolvedDuration;
-          } else if (hasFinalAndroidTiming && status === 'UNANSWERED' && existingDuration <= 0) {
-            updateFields.durationSeconds = 0;
-          }
+        if (typeof evt.durationSeconds === 'number' && evt.durationSeconds > 0) {
+          updateFields.durationSeconds = evt.durationSeconds;
         }
 
         if (evt.endTime) {
           updateFields.endTime = new Date(evt.endTime);
-          const hasDur = resolvedDuration > 0 || existingDuration > 0;
-          if (isExistingAnswered && existingDuration > 1) {
-            updateFields.status = 'ANSWERED';
-          } else {
-            updateFields.status = hasFinalAndroidTiming && status === 'ANSWERED'
-              ? 'ANSWERED'
-              : (hasDur ? 'ANSWERED' : (hasFinalAndroidTiming ? status : 'UNANSWERED'));
-          }
-        }
-
-        if (evt.idempotencyKey.startsWith('SYS-LOG-') && Number.isSafeInteger(evt.simSlot) && evt.simSlot >= 0) {
-          updateFields.simSlot = evt.simSlot;
+          // If endTime is provided, ensure status is marked ANSWERED or UNANSWERED, never IN_PROGRESS
+          const hasDur = (evt.durationSeconds && evt.durationSeconds > 0) || (existingDoc?.durationSeconds && existingDoc.durationSeconds > 0);
+          updateFields.status = hasDur ? 'ANSWERED' : 'UNANSWERED';
         }
 
         const normalizedIncoming = normalizeCallContactFields(evt.phoneNumber, evt.leadName);
-        const normalizedExisting = getCallClientContact({ ...existingDoc, crmLeadName: undefined });
+        const normalizedExisting = normalizeCallContactFields(
+          existingDoc?.phoneNumber,
+          existingDoc?.leadName,
+          existingDoc?.crmLeadName,
+        );
         const finalPhone = normalizedIncoming.phoneNumber || normalizedExisting.phoneNumber;
-        const phoneChanged = getCanonicalPhoneKey(finalPhone) !== getCanonicalPhoneKey(normalizedExisting.phoneNumber);
         const finalLeadName =
-          normalizedIncoming.leadName !== 'Unknown' || phoneChanged
+          normalizedIncoming.leadName !== 'Unknown'
             ? normalizedIncoming.leadName
             : normalizedExisting.leadName;
 
-        if (phoneChanged) Object.assign(updateFields, unverifiedCrmCallFields);
         if (finalPhone !== existingDoc?.phoneNumber) {
           updateFields.phoneNumber = finalPhone;
           updateFields.phoneNumberMasked = finalPhone;
+          if (isPhoneNumberLike(finalPhone)) {
+            updatedPhoneNumbers.push(finalPhone);
+          }
         }
         if (finalLeadName !== existingDoc?.leadName) {
           updateFields.leadName = finalLeadName;
@@ -330,40 +294,14 @@ export async function POST(req: Request) {
         } else if (
           evt.hasRecording &&
           !alreadyCompletedRec &&
+          !existingDoc?.s3Key &&
           (isWaWebEvt || !isWaExisting || ((evt.idempotencyKey || '').startsWith('WA_') && !(evt.idempotencyKey || '').includes('WEB')))
         ) {
-          // Issue or refresh presigned upload URL whenever the device has an unconfirmed audio recording
-          uploadInfo = await generatePresignedUploadInfo(
-            evt.idempotencyKey,
-            evt.deviceId || 'ANDROID-DEVICE-PROD',
-            evt.mimeType,
-            existingDoc?.s3Key,
-            existingDoc?.audioUrl,
-          );
+          // Generate presigned upload URL for existing call missing an S3 key
+          const uploadInfo = await generatePresignedUploadInfo(evt.idempotencyKey, evt.deviceId || 'ANDROID-DEVICE-PROD', evt.mimeType);
           updateFields.recordingStatus = 'PENDING_UPLOAD';
           updateFields.s3Key = uploadInfo.s3Key;
           updateFields.audioUrl = uploadInfo.audioUrl;
-          updateFields.diagnosticReason = null;
-        }
-
-        if (Object.keys(updateFields).length > 0) {
-          const filter = uploadInfo
-            ? { _id: existingDoc._id, recordingStatus: { $ne: 'COMPLETED' } }
-            : { _id: existingDoc._id };
-          try {
-            const result = await (CallModel as any).updateOne(filter, { $set: updateFields });
-            if (!result.matchedCount) continue;
-            callsChanged ||= result.modifiedCount > 0;
-          } catch (err) {
-            console.error(`Error updating individual call event ${evt.idempotencyKey}:`, err);
-            continue;
-          }
-          Object.assign(existingDoc, updateFields);
-          await patchCallInCache(evt.idempotencyKey, updateFields).catch(() => {});
-        }
-        callsToVerify.set(evt.idempotencyKey, existingDoc);
-        duplicates.push(evt.idempotencyKey);
-        if (uploadInfo) {
           uploadUrls.push({
             idempotencyKey: evt.idempotencyKey,
             recordingId: uploadInfo.recordingId,
@@ -373,6 +311,13 @@ export async function POST(req: Request) {
           });
         }
 
+        if (Object.keys(updateFields).length > 0) {
+          await (CallModel as any).updateOne(
+            { idempotencyKey: evt.idempotencyKey },
+            { $set: updateFields }
+          ).catch(() => {});
+          await patchCallInCache(evt.idempotencyKey, updateFields).catch(() => {});
+        }
         continue;
       }
 
@@ -399,101 +344,20 @@ export async function POST(req: Request) {
 
         const isOngoing = (evt.status || '').toUpperCase() === 'IN_PROGRESS' || (evt.status || '').toUpperCase() === 'CALLING';
         const isAnswered = (evt.status || 'ANSWERED').toUpperCase() === 'ANSWERED';
-        let effectiveDuration = (isAnswered || isOngoing) ? Number(evt.durationSeconds || 0) : 0;
-        if (isAnswered && effectiveDuration <= 0 && evt.endTime) {
-          const elapsed = Math.round((new Date(evt.endTime).getTime() - evtStartTime.getTime()) / 1000);
-          if (elapsed > 0) effectiveDuration = elapsed;
-        }
-
-        // Cross-key WhatsApp Android deduplication: avoid creating a 0s WA_LOG duplicate or repair an existing 0s WA_LOG doc
-        if (isWhatsApp && !isWaWeb && /^(WA_|WA_LOG-)/.test(cleanKey)) {
-          const incomingPhoneKey = getCanonicalPhoneKey(formattedPhone);
-          const ownerFilter = evt.deviceId
-            ? { deviceId: evt.deviceId }
-            : (email ? { counselorEmail: new RegExp(`^${email.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') } : null);
-
-          if (ownerFilter) {
-            const nearbyWaCalls = await (CallModel as any).find({
-              ...ownerFilter,
-              channel: 'WHATSAPP',
-              startTime: {
-                $gte: new Date(evtStartTime.getTime() - 120_000),
-                $lte: new Date(evtStartTime.getTime() + 120_000),
-              },
-            }).lean().exec();
-
-            const matchedNearby = nearbyWaCalls.find((c: any) => {
-              const existingPhoneKey = getCanonicalPhoneKey(getCallClientContact({ ...c, crmLeadName: undefined }).phoneNumber);
-              const delta = Math.abs(new Date(c.startTime).getTime() - evtStartTime.getTime());
-              if (incomingPhoneKey && existingPhoneKey) {
-                return incomingPhoneKey === existingPhoneKey && delta <= 120_000;
-              }
-              return delta <= 30_000;
-            });
-
-            if (matchedNearby) {
-              const matchedDur = Number(matchedNearby.durationSeconds || 0);
-              if (matchedNearby.status === 'ANSWERED' && matchedDur > 1 && (!isAnswered || effectiveDuration <= 1)) {
-                duplicates.push(cleanKey);
-                continue;
-              }
-              if (isAnswered && effectiveDuration > 1 && matchedDur <= 1) {
-                const targetKey = (matchedNearby.idempotencyKey || '').startsWith('WA_LOG-') && cleanKey.startsWith('WA_') && !cleanKey.startsWith('WA_LOG-')
-                  ? cleanKey
-                  : (matchedNearby.idempotencyKey || cleanKey);
-                const upgradeFields: any = {
-                  status: 'ANSWERED',
-                  durationSeconds: effectiveDuration,
-                  endTime: evt.endTime ? new Date(evt.endTime) : new Date(evtStartTime.getTime() + effectiveDuration * 1000),
-                };
-                if (targetKey !== matchedNearby.idempotencyKey) {
-                  upgradeFields.idempotencyKey = targetKey;
-                }
-                if (formattedPhone && !matchedNearby.phoneNumber) {
-                  upgradeFields.phoneNumber = formattedPhone;
-                  upgradeFields.phoneNumberMasked = formattedPhone;
-                }
-                if (resolvedLeadName && resolvedLeadName !== 'Unknown' && (!matchedNearby.leadName || matchedNearby.leadName === 'Unknown')) {
-                  upgradeFields.leadName = resolvedLeadName;
-                }
-                let upgradeUploadInfo = null;
-                if (evt.hasRecording && matchedNearby.recordingStatus !== 'COMPLETED') {
-                  upgradeUploadInfo = await generatePresignedUploadInfo(
-                    targetKey,
-                    evt.deviceId || 'ANDROID-DEVICE-PROD',
-                    evt.mimeType,
-                    matchedNearby.s3Key,
-                    matchedNearby.audioUrl,
-                  );
-                  upgradeFields.recordingStatus = 'PENDING_UPLOAD';
-                  upgradeFields.s3Key = upgradeUploadInfo.s3Key;
-                  upgradeFields.audioUrl = upgradeUploadInfo.audioUrl;
-                  upgradeFields.diagnosticReason = null;
-                }
-                await (CallModel as any).updateOne({ _id: matchedNearby._id }, { $set: upgradeFields });
-                callsChanged = true;
-                await patchCallInCache(matchedNearby._id.toString(), upgradeFields).catch(() => {});
-                if (upgradeUploadInfo) {
-                  uploadUrls.push({
-                    idempotencyKey: cleanKey,
-                    recordingId: upgradeUploadInfo.recordingId,
-                    s3Key: upgradeUploadInfo.s3Key,
-                    presignedPutUrl: upgradeUploadInfo.presignedPutUrl,
-                    fallbackUploadUrl: upgradeUploadInfo.fallbackUploadUrl,
-                  });
-                }
-                syncedIds.push(cleanKey);
-                continue;
-              }
-            }
-          }
-        }
+        const effectiveDuration = (isAnswered || isOngoing) ? (evt.durationSeconds || 0) : 0;
 
         let uploadInfo = null;
         const isPreUploaded = evt.recordingStatus === 'COMPLETED' && evt.audioUrl;
         const isFailedRec = evt.recordingStatus === 'FAILED';
         if (!isPreUploaded && !isFailedRec && evt.hasRecording && (!isWhatsApp || isWaWeb || (cleanKey.startsWith('WA_') && !cleanKey.includes('WEB')))) {
           uploadInfo = await generatePresignedUploadInfo(cleanKey, evt.deviceId || 'ANDROID-DEVICE-PROD', evt.mimeType);
+          uploadUrls.push({
+            idempotencyKey: cleanKey,
+            recordingId: uploadInfo.recordingId,
+            s3Key: uploadInfo.s3Key,
+            presignedPutUrl: uploadInfo.presignedPutUrl,
+            fallbackUploadUrl: uploadInfo.fallbackUploadUrl,
+          });
         }
 
         const createdDoc = {
@@ -521,25 +385,15 @@ export async function POST(req: Request) {
         };
 
         const savedCall = await (CallModel as any).create(createdDoc);
-        if (!savedCall) continue;
-        callsChanged = true;
-        const savedDoc = savedCall.toObject ? savedCall.toObject() : savedCall;
-        newlyCreatedDocs.push(savedDoc);
-
-        existingKeyMap.set(cleanKey, savedDoc);
-        callsToVerify.set(cleanKey, savedDoc);
-        syncedIds.push(cleanKey);
-        if (uploadInfo) {
-          uploadUrls.push({
-            idempotencyKey: cleanKey,
-            recordingId: uploadInfo.recordingId,
-            s3Key: uploadInfo.s3Key,
-            presignedPutUrl: uploadInfo.presignedPutUrl,
-            fallbackUploadUrl: uploadInfo.fallbackUploadUrl,
-          });
+        if (savedCall) {
+          newlyCreatedDocs.push(savedCall.toObject ? savedCall.toObject() : savedCall);
         }
+
+        existingKeyMap.set(cleanKey, { idempotencyKey: cleanKey });
+        syncedIds.push(cleanKey);
       } catch (evtErr: any) {
         console.error(`Error saving individual call event ${evt.idempotencyKey}:`, evtErr);
+        duplicates.push(evt.idempotencyKey);
       }
     }
 
@@ -572,7 +426,61 @@ export async function POST(req: Request) {
       await updateCallsCacheWithNewBatch(newlyCreatedDocs);
     }
 
-    await scheduleCallCrmVerification(Array.from(callsToVerify.values()));
+    // 4. Asynchronously verify newly ingested or newly numbered calls against Pharmlly CRM
+    const crmCandidatePhones = Array.from(
+      new Set([
+        ...newlyCreatedDocs.map((c: any) => c.phoneNumber).filter((p: string) => isPhoneNumberLike(p)),
+        ...updatedPhoneNumbers,
+      ])
+    );
+
+    if (crmCandidatePhones.length > 0) {
+      (async () => {
+        try {
+          for (const phone of crmCandidatePhones) {
+            const leadInfo = await verifyPhoneNumberWithCache(phone);
+            if (leadInfo) {
+              const updateData: any = {
+                isCrmLead: leadInfo.isCrmLead,
+                crmVerifiedAt: new Date(),
+              };
+              if (leadInfo.isCrmLead) {
+                if (leadInfo.leadId) updateData.crmLeadId = leadInfo.leadId;
+                if (leadInfo.leadName) {
+                  updateData.crmLeadName = leadInfo.leadName;
+                  updateData.leadName = leadInfo.leadName;
+                }
+                if (leadInfo.leadEmail) updateData.crmLeadEmail = leadInfo.leadEmail;
+                if (leadInfo.leadStage) updateData.crmLeadStage = leadInfo.leadStage;
+                if (leadInfo.leadSource) updateData.crmLeadSource = leadInfo.leadSource;
+              }
+              await (CallModel as any).updateMany(
+                {
+                  phoneNumber: phone,
+                  $or: [{ isCrmLead: { $exists: false } }, { isCrmLead: false }],
+                },
+                { $set: updateData }
+              ).catch(() => {});
+            }
+          }
+        } catch (crmErr) {
+          console.warn('Background Pharmlly verification error in batch-sync:', crmErr);
+        }
+      })();
+    }
+
+    // Tag unnumbered newly created calls as non-CRM so UI never leaves them unbadged when CRM is active
+    if (newlyCreatedDocs.length > 0) {
+      const unnumberedKeys = newlyCreatedDocs
+        .filter((c: any) => !isPhoneNumberLike(c.phoneNumber) && c.idempotencyKey)
+        .map((c: any) => c.idempotencyKey);
+      if (unnumberedKeys.length > 0) {
+        (CallModel as any).updateMany(
+          { idempotencyKey: { $in: unnumberedKeys }, isCrmLead: { $exists: false } },
+          { $set: { isCrmLead: false, crmVerifiedAt: new Date() } }
+        ).catch(() => {});
+      }
+    }
 
     console.log(`Batch sync completed: ${syncedIds.length} synced, ${duplicates.length} dups, ${uploadUrls.length} S3 presigned URLs generated.`);
 
@@ -586,7 +494,5 @@ export async function POST(req: Request) {
   } catch (err: any) {
     console.error('Critical error in batch-sync API route:', err);
     return NextResponse.json({ message: err.message || 'Error syncing calls' }, { status: 500 });
-  } finally {
-    if (callsChanged) cacheDelPrefix(DASHBOARD_SUMMARY_CACHE_KEY);
   }
 }

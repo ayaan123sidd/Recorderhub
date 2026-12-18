@@ -4,15 +4,6 @@
 # Room entities
 -keep class com.academically.recordhub.data.local.** { *; }
 
-# Keep all model classes used for serialization
--keepclassmembers class * {
-    @com.google.gson.annotations.SerializedName <fields>;
-}
-
-# Prevent crashes from missing classes
--dontwarn javax.**
--dontwarn java.lang.management.**
-
 # Gson
 -keepattributes Signature, *Annotation*, EnclosingMethod, InnerClasses, SourceFile, LineNumberTable
 -keepclassmembers class * {

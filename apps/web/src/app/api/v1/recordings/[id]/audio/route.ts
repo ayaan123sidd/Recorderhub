@@ -3,9 +3,10 @@ import { promises as fs } from 'fs';
 import path from 'path';
 import { getS3Client } from '@/lib/aws';
 import { connectToDatabase, withDbRetry } from '@/lib/db';
+import { CallModel } from '@/lib/models';
 import { cacheGet } from '@/lib/cache';
 import { requireSession } from '@/lib/require-session';
-import { findAndVerifyS3Object, findRecordingCall, getStoredRecordingId, shouldProxyStorageStream } from '@/lib/recording-complete';
+import { findAndVerifyS3Object, shouldProxyStorageStream } from '@/lib/recording-complete';
 import { serveS3Audio } from '@/lib/audio-stream';
 
 export const dynamic = 'force-dynamic';
@@ -26,7 +27,7 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
     let recordingId = decodeURIComponent(params.id || '');
     let s3KeyTarget: string | null = null;
 
-    const directCacheKey = `s3:audio:v2:${recordingId}`;
+    const directCacheKey = `s3:audio:${recordingId}`;
     if (!shouldProxyStorageStream()) {
       const directCachedUrl = await cacheGet<string>(directCacheKey);
       if (directCachedUrl) {
@@ -37,11 +38,29 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
     // 1. Resolve actual recordingId or s3Key from MongoDB
     try {
       await connectToDatabase();
-      const callDoc = await withDbRetry(() => findRecordingCall({ recordingId }));
+      const isHex24 = /^[0-9a-fA-F]{24}$/.test(recordingId);
+      const escapedId = recordingId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const query: any = {
+        $or: [
+          { idempotencyKey: recordingId },
+          { audioUrl: { $regex: escapedId, $options: 'i' } },
+          { s3Key: { $regex: escapedId, $options: 'i' } },
+        ],
+      };
+      if (isHex24) {
+        query.$or.push({ _id: recordingId });
+      }
+
+      const callDoc = await withDbRetry(async () => {
+        return await (CallModel as any).findOne(query).select('s3Key audioUrl agentName counselorName').lean().exec();
+      });
 
       if (callDoc) {
         if (callDoc.s3Key) s3KeyTarget = callDoc.s3Key;
-        recordingId = getStoredRecordingId(callDoc.audioUrl) || recordingId;
+        if (callDoc.audioUrl) {
+          const match = callDoc.audioUrl.match(/recordings\/([^\/]+)\/audio/);
+          if (match && match[1]) recordingId = match[1];
+        }
       }
     } catch (dbErr: any) {
       console.log(`[AudioRoute] DB lookup notice for ${recordingId}:`, dbErr?.message || dbErr);

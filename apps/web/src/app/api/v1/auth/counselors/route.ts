@@ -15,8 +15,6 @@ export async function GET(req: Request) {
   if (!auth.ok) return auth.response;
   try {
     await connectToDatabase();
-    const role = String(auth.user?.role || '').toUpperCase();
-    const showPhoneNumbers = ['SUPER_ADMIN', 'ADMIN', 'COMPANY_ADMIN', 'MANAGER'].includes(role);
 
     const [counselors, devices, latestRelease] = await Promise.all([
       (UserModel as any)
@@ -83,7 +81,6 @@ export async function GET(req: Request) {
 
       return {
         ...c,
-        phoneNumber: showPhoneNumbers ? c.phoneNumber : undefined,
         appVersion: installedVersion,
         deviceModel: device?.deviceModel || null,
         androidVersion: device?.androidVersion || null,
@@ -150,7 +147,7 @@ export async function PUT(req: Request) {
     if (body.firstName !== undefined) updateData.firstName = body.firstName;
     if (body.lastName !== undefined) updateData.lastName = body.lastName;
     if (body.email !== undefined) updateData.email = body.email.toLowerCase();
-    if (typeof body.phoneNumber === 'string') updateData.phoneNumber = body.phoneNumber.trim();
+    if (body.phoneNumber !== undefined) updateData.phoneNumber = body.phoneNumber;
 
     if (body.isGuest !== undefined) {
       updateData.isGuest = Boolean(body.isGuest);

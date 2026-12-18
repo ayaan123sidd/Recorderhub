@@ -348,7 +348,12 @@ class MainActivity : ComponentActivity() {
     private fun triggerImmediateSync() {
         try {
             AppLogManager.log("SYNC", "Background", "Enqueuing Immediate OneTime CallSyncWorker for AWS S3 Sync.")
-            CallSyncWorker.enqueueImmediateSync(applicationContext)
+            val syncRequest = OneTimeWorkRequestBuilder<CallSyncWorker>().build()
+            WorkManager.getInstance(applicationContext).enqueueUniqueWork(
+                "CallSyncWorkerOneTime",
+                ExistingWorkPolicy.REPLACE,
+                syncRequest
+            )
         } catch (e: Exception) {
             AppLogManager.log("ERROR", "Background", "Failed to trigger immediate WorkManager: ${e.message}")
         }

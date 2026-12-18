@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { connectToDatabase } from '@/lib/db';
 import { DeviceModel, CallModel } from '@/lib/models';
 import { requireSession } from '@/lib/require-session';
+import { buildDeviceScopeFilter } from '@/lib/access-control';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -11,7 +12,9 @@ export async function GET(req: Request) {
   if (!auth.ok) return auth.response;
   try {
     await connectToDatabase();
-    const devices = await (DeviceModel as any).find().sort({ lastSyncTimestamp: -1, updatedAt: -1 }).exec();
+    // Hierarchy: Super Admin / Admin see every device; others only devices of their branch
+    const filter = (await buildDeviceScopeFilter(auth.user)) || {};
+    const devices = await (DeviceModel as any).find(filter).sort({ lastSyncTimestamp: -1, updatedAt: -1 }).exec();
     return NextResponse.json(devices);
   } catch (err: any) {
     return NextResponse.json({ message: err.message || 'Error fetching devices' }, { status: 500 });

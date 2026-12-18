@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
 import { SESSION_COOKIE, verifySession } from '@/lib/session';
 
-const PROTECTED_PATHS = ['/dashboard', '/calls', '/counselors', '/device-health', '/settings', '/activity'];
+const PROTECTED_PATHS = ['/dashboard', '/calls', '/counselors', '/device-health', '/settings', '/activity', '/hierarchy'];
 const SESSION_CACHE_TTL_MS = 15_000;
 const sessionCheckCache = new Map<string, { active: boolean; expiresAt: number }>();
 

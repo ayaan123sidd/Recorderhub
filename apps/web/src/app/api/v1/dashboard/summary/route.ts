@@ -6,6 +6,7 @@ import { DASHBOARD_SUMMARY_CACHE_KEY, DASHBOARD_SUMMARY_CACHE_TTL } from '@/lib/
 import { INTERNATIONAL_SIM_PHONE_PATTERN, WHATSAPP_DISPOSITION_PATTERN, WHATSAPP_CALL_KEY_PATTERN } from '@recordhub/shared';
 import { buildDateMongoFilter, getISTDateKey } from '@/lib/date-range';
 import { requireSession } from '@/lib/require-session';
+import { buildCallScopeCondition, buildPersonCallCondition, getCallScopeCacheKey, readPersonFilter } from '@/lib/access-control';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -33,8 +34,11 @@ export async function GET(req: Request) {
     const agentName = searchParams.get('agentName');
     const team = searchParams.get('team');
     const channel = searchParams.get('channel');
+    const personFilter = readPersonFilter(searchParams);
 
-    const cacheKey = `summary:v3:${getISTDateKey()}:${dateRange}:${startDateParam || ''}:${endDateParam || ''}:${counselorEmail || ''}:${agentName || ''}:${team || ''}:${channel || ''}`;
+    // Scope is part of the cache key so one person's numbers are never served to another
+    const scopeKey = getCallScopeCacheKey(auth.user);
+    const cacheKey = `summary:v3:${scopeKey}:${getISTDateKey()}:${dateRange}:${startDateParam || ''}:${endDateParam || ''}:${counselorEmail || ''}:${agentName || ''}:${team || ''}:${channel || ''}:${personFilter.personId}:${personFilter.includeTeam ? 'team' : 'self'}`;
     const cached = await cacheGet<any>(cacheKey);
     if (cached) {
       const res = NextResponse.json(cached);
@@ -48,6 +52,18 @@ export async function GET(req: Request) {
 
     // Filter out non-call text/chat message noise
     andConditions.push({ phoneNumber: { $not: /message|messages|unread|mention|group:/i } });
+
+    // Hierarchy: limit to calls this user may see (own + everyone reporting to them)
+    await connectToDatabase();
+    const scopeCondition = await buildCallScopeCondition(auth.user);
+    if (scopeCondition) andConditions.push(scopeCondition);
+
+    // Person filter (hierarchy-wise): one person, or that person + everyone below them
+    const personCondition = await buildPersonCallCondition(auth.user, personFilter.personId, personFilter.includeTeam);
+    if (!personCondition.ok) {
+      return NextResponse.json({ message: personCondition.message }, { status: personCondition.status });
+    }
+    if (personCondition.condition) andConditions.push(personCondition.condition);
 
     // 1. Date Range Matching
     const dateFilter = buildDateMongoFilter(dateRange, startDateParam, endDateParam);

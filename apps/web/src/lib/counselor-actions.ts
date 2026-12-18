@@ -4,6 +4,7 @@ import { getS3Client } from '@/lib/aws';
 import { cacheDel } from '@/lib/cache';
 import mongoose from 'mongoose';
 import { ListObjectsV2Command, DeleteObjectsCommand } from '@aws-sdk/client-s3';
+import { toManagerIdList } from '@/lib/access-control';
 
 export async function deleteCounselorCascade(identifier: string) {
   await connectToDatabase();
@@ -22,6 +23,18 @@ export async function deleteCounselorCascade(identifier: string) {
   const emailPrefix = email ? email.split('@')[0].replace(/[._]/g, '_') : '';
 
   console.log(`Starting cascade deletion for counselor: ${fullName || email || identifier}...`);
+
+  // 0. Hierarchy: people who reported to this user now report to this user's manager(s) instead
+  if (user?._id) {
+    const deletedId = user._id.toString();
+    const deletedManagers = toManagerIdList(user.reportsTo);
+    const reports = await (UserModel as any).find({ reportsTo: deletedId }).select('_id reportsTo').lean().exec();
+    for (const r of reports) {
+      const next = toManagerIdList(r.reportsTo).filter((id) => id !== deletedId);
+      deletedManagers.forEach((id) => { if (!next.includes(id) && id !== String(r._id)) next.push(id); });
+      await (UserModel as any).updateOne({ _id: r._id }, { $set: { reportsTo: next } }).exec();
+    }
+  }
 
   // 1. Find all associated devices
   const deviceQueries: any[] = [];

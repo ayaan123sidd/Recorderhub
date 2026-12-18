@@ -110,7 +110,7 @@ interface ActivityStats {
 
 export default function ActivityAuditPage() {
   const { role: userRole, email: currentUserEmail, isAdmin, isSuperAdmin, mounted } = useUserRole();
-  const hasAccess = isAdmin || isSuperAdmin;
+  const hasAccess = isSuperAdmin; // audit logs: Super Admin only
 
   // Filter States
   const [searchQuery, setSearchQuery] = useState('');

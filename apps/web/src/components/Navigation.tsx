@@ -14,6 +14,7 @@ import {
   Menu,
   X,
   Smartphone,
+  Network,
 } from 'lucide-react';
 
 function NavigationInner() {
@@ -31,9 +32,11 @@ function NavigationInner() {
     ...(mounted && !isCounselor
       ? [{ name: 'Teams', href: '/counselors?view=teams', viewKey: 'teams', icon: Users }]
       : []),
-    ...(mounted && (isAdmin || isSuperAdmin)
+    // User management, audit logs and settings are Super Admin only; Admin is view-only
+    ...(mounted && isSuperAdmin
       ? [
           { name: 'Users', href: '/counselors?view=users', viewKey: 'users', icon: UserCheck },
+          { name: 'Hierarchy', href: '/hierarchy', icon: Network },
           { name: 'Activity', href: '/activity', icon: History },
           { name: 'Settings', href: '/settings', icon: Settings },
         ]
@@ -248,7 +251,7 @@ export function useUserRole() {
 
   const isSuperAdmin = role === 'SUPER_ADMIN';
   const isAdmin = role === 'ADMIN' || role === 'COMPANY_ADMIN';
-  const isManager = role === 'MANAGER';
+  const isManager = role === 'MANAGER' || role === 'SALES_MANAGER';
   const isTeamLead = role === 'TEAM_LEAD';
   const isCounselor = role === 'COUNSELOR' || role === 'AGENT' || role === 'SALES_AGENT' || role === 'SALES';
   const isAuthenticated = Boolean(email && role);

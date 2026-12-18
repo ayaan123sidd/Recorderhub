@@ -4,6 +4,7 @@ import { UserModel } from '@/lib/models';
 import mongoose from 'mongoose';
 import bcrypt from 'bcryptjs';
 import { requireAdmin } from '@/lib/require-session';
+import { toManagerIdList, validateReportsTo } from '@/lib/access-control';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -65,6 +66,17 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
     }
 
     const filter = mongoose.Types.ObjectId.isValid(id) ? { _id: id } : { email: id.toLowerCase() };
+
+    // Hierarchy: who this user reports to (manager's user id, or empty for none)
+    if (body.reportsTo !== undefined) {
+      const reportsTo = toManagerIdList(body.reportsTo);
+      const target = await (UserModel as any).findOne(filter).select('_id').lean().exec();
+      if (!target) return NextResponse.json({ message: 'User not found' }, { status: 404 });
+      const error = await validateReportsTo(String(target._id), reportsTo);
+      if (error) return NextResponse.json({ message: error }, { status: 400 });
+      updateData.reportsTo = reportsTo;
+    }
+
     const updated = await (UserModel as any).findOneAndUpdate(filter, { $set: updateData }, { new: true }).select('-passwordHash').exec();
     return NextResponse.json(updated);
   } catch (err: any) {

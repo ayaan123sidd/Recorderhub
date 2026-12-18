@@ -1,10 +1,10 @@
 import { NextResponse } from 'next/server';
 import { connectToDatabase } from '@/lib/db';
 import { CallModel, DeviceModel } from '@/lib/models';
-import { requireSession } from '@/lib/require-session';
+import { requireAdmin } from '@/lib/require-session';
 
 export async function POST(req: Request) {
-  const auth = await requireSession(req);
+  const auth = await requireAdmin(req);
   if (!auth.ok) return auth.response;
   try {
     await connectToDatabase();

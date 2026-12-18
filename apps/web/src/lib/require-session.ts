@@ -97,7 +97,10 @@ export async function requireSession(
   return { ok: true, user: result.user, session: result.session };
 }
 
-/** Shorthand: only SUPER_ADMIN / ADMIN / COMPANY_ADMIN may proceed. */
+/**
+ * Shorthand for anything that changes data or touches critical settings:
+ * only SUPER_ADMIN may proceed. Admin and Sales Manager are view-only.
+ */
 export function requireAdmin(req: Request): Promise<AuthGuard> {
-  return requireSession(req, ['SUPER_ADMIN', 'ADMIN', 'COMPANY_ADMIN', 'MANAGER']);
+  return requireSession(req, ['SUPER_ADMIN']);
 }

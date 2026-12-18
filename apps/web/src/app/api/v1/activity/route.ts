@@ -186,7 +186,7 @@ export async function POST(req: Request) {
 }
 
 export async function GET(req: Request) {
-  const auth = await requireSession(req);
+  const auth = await requireAdmin(req); // audit logs: Super Admin only
   if (!auth.ok) return auth.response;
   try {
     await connectToDatabase();

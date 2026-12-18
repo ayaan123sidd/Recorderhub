@@ -286,7 +286,7 @@ function AudioCell({ call, idx, canListen = true }: { call: any; idx: number; ca
 
 function SalestrailCallsInner() {
   const { role, email: userEmail, isSuperAdmin, isAdmin, isManager, isTeamLead: rawIsTeamLead, isCounselor: rawIsCounselor } = useUserRole();
-  const canVerifyCrm = isSuperAdmin || isAdmin || isManager;
+  const canVerifyCrm = isSuperAdmin; // CRM verification changes data: Super Admin only
   const { currentCall, isPlayerVisible } = useAudioPlayer();
   const searchParams = useSearchParams();
   const isRecordingsOnly = searchParams.get('filter') === 'recordings';
@@ -1025,72 +1025,9 @@ function SalestrailCallsInner() {
     return Array.from(memberSet);
   }, [myManagedTeams, userEmail, isAdmin, isSuperAdmin, isManager, counselorsList]);
 
-  const canUserAccessCall = (call: any) => {
-    // 1. Super Admin & System Admin: Can view and listen to ALL call recordings across all teams
-    if (isSuperAdmin || isAdmin) return { canView: true, canListen: true };
-
-    // 2. Manager: Can view call logs and call log time of EVERY counsellor
-    if (isManager) return { canView: true, canListen: true };
-
-    const resolvedCounselor = resolveCounselorName(call).toLowerCase();
-    const callEmail = (call.counselorEmail || call.email || '').toLowerCase();
-    const myEmailLower = (userEmail || '').toLowerCase();
-    const myNamePrefix = myEmailLower ? myEmailLower.split('@')[0] : '';
-
-    // 3. Team Lead: Can view & listen to calls of counselors in their team(s) + own calls
-    if (isTeamLead) {
-      const myUserObj = (counselorsList || []).find((c) => (c.email || '').toLowerCase().trim() === myEmailLower);
-      const myFullName = myUserObj ? `${myUserObj.firstName || ''} ${myUserObj.lastName || ''}`.trim().toLowerCase() : '';
-      const myFirstName = myUserObj?.firstName ? myUserObj.firstName.toLowerCase().trim() : '';
-      const myAgentName = (call.agentName || call.counselorName || '').toLowerCase().trim();
-
-      const isMyOwnCall =
-        (callEmail && callEmail === myEmailLower) ||
-        (myFullName && resolvedCounselor === myFullName) ||
-        (myFirstName && (resolvedCounselor === myFirstName || myAgentName === myFirstName)) ||
-        (myNamePrefix && (resolvedCounselor === myNamePrefix || myAgentName === myNamePrefix));
-
-      if (isMyOwnCall) return { canView: true, canListen: true };
-
-      // Check if call's direct team matches any managed team
-      const callTeamName = (call.team || call.teamName || call.department || '').toLowerCase().trim();
-      if (callTeamName && myManagedTeams.some((t) => (t.name || '').toLowerCase().trim() === callTeamName)) {
-        return { canView: true, canListen: true };
-      }
-
-      const isMemberInMyTeam = myTeamMemberIdentifiers.some((identifier) => {
-        if (!identifier || identifier.length < 2) return false;
-        const idLower = identifier.toLowerCase().trim();
-        return (
-          resolvedCounselor === idLower ||
-          (callEmail && (callEmail === idLower || callEmail.split('@')[0] === idLower)) ||
-          (call.agentName && call.agentName.toLowerCase().trim() === idLower) ||
-          (call.counselorName && call.counselorName.toLowerCase().trim() === idLower) ||
-          (call.userId && call.userId.toString() === idLower)
-        );
-      });
-
-      return { canView: isMemberInMyTeam, canListen: isMemberInMyTeam };
-    }
-
-    // 4. Sales User / Counselor: Can ONLY view & listen to their OWN calls
-    if (isCounselor) {
-      const myUserObj = (counselorsList || []).find((c) => (c.email || '').toLowerCase().trim() === myEmailLower);
-      const myFullName = myUserObj ? `${myUserObj.firstName || ''} ${myUserObj.lastName || ''}`.trim().toLowerCase() : '';
-      const myFirstName = myUserObj?.firstName ? myUserObj.firstName.toLowerCase().trim() : '';
-      const myAgentName = (call.agentName || call.counselorName || '').toLowerCase().trim();
-
-      const isMyOwnCall =
-        (callEmail && callEmail === myEmailLower) ||
-        (myFullName && resolvedCounselor === myFullName) ||
-        (myFirstName && (resolvedCounselor === myFirstName || myAgentName === myFirstName)) ||
-        (myNamePrefix && (resolvedCounselor === myNamePrefix || myAgentName === myNamePrefix));
-
-      return { canView: Boolean(isMyOwnCall), canListen: Boolean(isMyOwnCall) };
-    }
-
-    return { canView: true, canListen: true };
-  };
+  // The server already returns only calls this user may see (own + everyone reporting to them,
+  // following the "Reports To" hierarchy), so every call that arrives here is viewable.
+  const canUserAccessCall = (_call: any) => ({ canView: true, canListen: true });
 
   // Get unique list of counselor names for dropdown
   const uniqueCounselors = useMemo(() => {
@@ -1168,97 +1105,8 @@ function SalestrailCallsInner() {
     );
   }, [isSuperAdmin, isAdmin, isManager, isTeamLead, isCounselor, myManagedTeams, teamsList, callsList, counselorsList]);
 
-  const displayedCounselors = useMemo(() => {
-    // 1. Super Admin / Admin / Manager see all counselors in the system
-    if (isSuperAdmin || isAdmin || isManager) {
-      return uniqueCounselors;
-    }
-
-    // 2. Team Lead: see counselors in their managed teams + self
-    if (isTeamLead) {
-      const allowedNames = new Set<string>();
-
-      // Self
-      const myEmailLower = (userEmail || '').toLowerCase().trim();
-      const myNamePrefix = myEmailLower ? myEmailLower.split('@')[0] : '';
-      if (myEmailLower) allowedNames.add(myEmailLower);
-      if (myNamePrefix) allowedNames.add(myNamePrefix);
-
-      const myUserObj = (counselorsList || []).find((c) => (c.email || '').toLowerCase().trim() === myEmailLower);
-      if (myUserObj) {
-        const full = `${myUserObj.firstName || ''} ${myUserObj.lastName || ''}`.trim();
-        if (full) allowedNames.add(full);
-      }
-
-      // Add all members in managed teams
-      myManagedTeams.forEach((team) => {
-        const teamNameLower = (team.name || '').toLowerCase().trim();
-
-        // Check counselorsList where user's team matches this team
-        (counselorsList || []).forEach((c) => {
-          const cTeam = (c.team || c.teamName || c.department || '').toLowerCase().trim();
-          const cEmail = (c.email || '').toLowerCase().trim();
-          const cId = c._id ? String(c._id) : '';
-          const cFull = `${c.firstName || ''} ${c.lastName || ''}`.trim();
-
-          const isInTeamMembers = Array.isArray(team.members) && team.members.some((m: string) => {
-            if (!m) return false;
-            const mClean = m.toLowerCase().trim();
-            return (
-              mClean === cEmail ||
-              mClean === cId ||
-              (cFull && mClean === cFull.toLowerCase()) ||
-              (c.firstName && mClean === c.firstName.toLowerCase()) ||
-              mClean === cEmail.split('@')[0]
-            );
-          });
-
-          if (isInTeamMembers || (teamNameLower && cTeam === teamNameLower)) {
-            if (cFull) allowedNames.add(cFull);
-            if (c.name) allowedNames.add(c.name.trim());
-            if (c.email) allowedNames.add(c.email.split('@')[0]);
-          }
-        });
-
-        if (Array.isArray(team.members)) {
-          team.members.forEach((m: string) => {
-            if (m && m.trim()) allowedNames.add(m.trim());
-          });
-        }
-      });
-
-      const filtered = uniqueCounselors.filter((c) => {
-        const cLower = c.toLowerCase().trim();
-        if (allowedNames.has(c)) return true;
-        if (Array.from(allowedNames).some((a) => a.toLowerCase().trim() === cLower)) {
-          return true;
-        }
-        return myTeamMemberIdentifiers.some((id) => id && id.toLowerCase().trim() === cLower);
-      });
-
-      return filtered.length > 0 ? filtered : uniqueCounselors;
-    }
-
-    // 3. Counselor / Sales Agent: see only themselves
-    if (isCounselor) {
-      const myEmailLower = (userEmail || '').toLowerCase().trim();
-      const myUserObj = (counselorsList || []).find((c) => (c.email || '').toLowerCase().trim() === myEmailLower);
-      const myFullName = myUserObj ? `${myUserObj.firstName || ''} ${myUserObj.lastName || ''}`.trim().toLowerCase() : '';
-      const myFirstName = myUserObj?.firstName ? myUserObj.firstName.toLowerCase().trim() : '';
-
-      const matched = uniqueCounselors.filter((c) => {
-        const cLower = c.toLowerCase().trim();
-        return (
-          cLower === myEmailLower ||
-          (myFullName && cLower === myFullName) ||
-          (myFirstName && cLower === myFirstName)
-        );
-      });
-      return matched.length > 0 ? matched : [myFullName || myFirstName || (userEmail ? userEmail.split('@')[0] : 'My Calls')];
-    }
-
-    return uniqueCounselors;
-  }, [isSuperAdmin, isAdmin, isManager, isTeamLead, isCounselor, uniqueCounselors, myManagedTeams, myTeamMemberIdentifiers, counselorsList, userEmail]);
+  // Counselor dropdown: the server already limits users and calls to this person's branch
+  const displayedCounselors = uniqueCounselors;
 
   // 2. Dynamic Summary Stats (Calculated server-side from entire MongoDB dataset of 17,800+ calls)
   const callStats = serverStats;

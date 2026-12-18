@@ -7,7 +7,7 @@ import { AuditLogModel } from '@/lib/models';
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
 
-const ALLOWED_ROLES = ['SUPER_ADMIN', 'ADMIN', 'COMPANY_ADMIN'];
+const ALLOWED_ROLES = ['SUPER_ADMIN'];
 
 // Logs every user out of the web dashboard. The admin who clicks it gets a fresh session.
 export async function POST() {

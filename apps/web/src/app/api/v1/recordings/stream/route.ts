@@ -2,6 +2,9 @@ import { NextResponse } from 'next/server';
 import { getS3Client } from '@/lib/aws';
 import { HeadObjectCommand } from '@aws-sdk/client-s3';
 import { requireSession } from '@/lib/require-session';
+import { connectToDatabase } from '@/lib/db';
+import { CallModel } from '@/lib/models';
+import { buildCallScopeCondition, canViewAllCalls } from '@/lib/access-control';
 import { serveS3Audio } from '@/lib/audio-stream';
 
 export const dynamic = 'force-dynamic';
@@ -15,6 +18,16 @@ export async function GET(req: Request) {
     const key = (searchParams.get('key') || '').trim();
     if (!key || !key.startsWith('recordings/') || key.includes('..')) {
       return NextResponse.json({ message: 'Invalid recording key' }, { status: 400 });
+    }
+
+    // Hierarchy: users who can't see every call may only stream recordings in their branch
+    if (!canViewAllCalls(auth.user)) {
+      await connectToDatabase();
+      const scopeCondition = await buildCallScopeCondition(auth.user);
+      const allowed = await (CallModel as any).exists({ $and: [{ s3Key: key }, scopeCondition] });
+      if (!allowed) {
+        return NextResponse.json({ message: 'You do not have access to this recording.' }, { status: 403 });
+      }
     }
 
     const s3Info = getS3Client();

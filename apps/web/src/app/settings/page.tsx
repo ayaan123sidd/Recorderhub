@@ -170,7 +170,7 @@ export default function SettingsPage() {
     }
   };
 
-  if (!isAdmin && !isSuperAdmin) {
+  if (!isSuperAdmin) { // settings: Super Admin only
     return (
       <div className="flex min-h-screen bg-canvas text-ink font-sans">
         <Navigation />

@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { Navigation, useUserRole } from '@/components/Navigation';
 import { UserProfileMenu } from '@/components/UserProfileMenu';
+import { PersonFilter, useFilterablePeople, getPersonWithTeam } from '@/components/PersonFilter';
 import * as XLSX from 'xlsx';
 import { 
   Download, 
@@ -55,8 +56,10 @@ export default function RecorderHubDashboard() {
   const [dateRange, setDateRange] = useState('All time');
   const [customStartDate, setCustomStartDate] = useState('');
   const [customEndDate, setCustomEndDate] = useState('');
-  const [salesRepFilter, setSalesRepFilter] = useState('Teams');
-  const [teamFilter, setTeamFilter] = useState('All Teams');
+  // Hierarchy-wise filter: '' = everyone this user may see; otherwise one person (+ their team)
+  const [personId, setPersonId] = useState('');
+  const [includeTeam, setIncludeTeam] = useState(true);
+  const { people: filterPeople, isSuperAdmin: peopleSeeAll } = useFilterablePeople();
   const [counselorsList, setCounselorsList] = useState<any[]>([]);
   const [teamsList, setTeamsList] = useState<any[]>([]);
   const [recentActivities, setRecentActivities] = useState<any[]>([]);
@@ -109,6 +112,7 @@ export default function RecorderHubDashboard() {
   };
 
   const isFetchingCallsRef = React.useRef(false);
+  const lastCallsKeyRef = React.useRef('');
   const isFetchingCounselorsRef = React.useRef(false);
   const isFetchingTeamsRef = React.useRef(false);
   const summaryAbortRef = React.useRef<AbortController | null>(null);
@@ -123,25 +127,9 @@ export default function RecorderHubDashboard() {
       if (dateRange) params.set('dateRange', dateRange);
       if (customStartDate) params.set('startDate', customStartDate);
       if (customEndDate) params.set('endDate', customEndDate);
-      if (salesRepFilter === 'Individual' || salesRepFilter === 'Counselors') {
-        if (teamFilter && teamFilter !== 'All Counselors') {
-          params.set('agentName', teamFilter);
-          const norm = (s: string) => (s || '').replace(/\s+/g, ' ').trim().toLowerCase();
-          const target = norm(teamFilter);
-          const matched = (counselorsList || []).find((c) => {
-            const full = norm(`${c.firstName || ''} ${c.lastName || ''}`);
-            const first = norm(c.firstName || '');
-            const em = norm(c.email || '');
-            return full === target || em === target || (first === target && !c.lastName);
-          });
-          if (matched?.email) {
-            params.set('counselorEmail', matched.email);
-          }
-        }
-      } else if (salesRepFilter === 'Teams') {
-        if (teamFilter && teamFilter !== 'All Teams') {
-          params.set('team', teamFilter);
-        }
+      if (personId) {
+        params.set('personId', personId);
+        params.set('includeTeam', includeTeam ? 'true' : 'false');
       }
 
       const res = await fetch(`/api/v1/dashboard/summary?${params.toString()}`, {
@@ -162,17 +150,25 @@ export default function RecorderHubDashboard() {
   };
 
   const fetchCalls = async () => {
-    if (isFetchingCallsRef.current) return;
+    const requestKey = `${personId}|${includeTeam}`;
+    if (isFetchingCallsRef.current && lastCallsKeyRef.current === requestKey) return;
     isFetchingCallsRef.current = true;
+    lastCallsKeyRef.current = requestKey;
     try {
       if (calls.length === 0) setLoading(true);
-      const res = await fetch('/api/v1/calls?limit=1000', {
+      const callParams = new URLSearchParams({ limit: '1000' });
+      if (personId) {
+        callParams.set('personId', personId);
+        callParams.set('includeTeam', includeTeam ? 'true' : 'false');
+      }
+      const res = await fetch(`/api/v1/calls?${callParams.toString()}`, {
         cache: 'no-store',
       });
       if (res.ok) {
         const data = await res.json();
         const apiCalls = Array.isArray(data) ? data : data.calls || [];
-        setCalls(apiCalls);
+        // Ignore a slow answer for a filter that is no longer selected
+        if (lastCallsKeyRef.current === requestKey) setCalls(apiCalls);
       }
     } catch (err) {
       console.error('Error fetching live dashboard calls:', err);
@@ -217,7 +213,7 @@ export default function RecorderHubDashboard() {
   };
 
   const fetchRecentActivities = async () => {
-    if (!isAdmin && !isSuperAdmin) return;
+    if (!isSuperAdmin) return; // activity log API is Super Admin only
     try {
       const res = await fetch('/api/v1/activity?limit=20&distinctUsers=true', { cache: 'no-store' });
       if (res.ok) {
@@ -261,7 +257,7 @@ export default function RecorderHubDashboard() {
       clearInterval(interval);
       summaryAbortRef.current?.abort();
     };
-  }, [dateRange, customStartDate, customEndDate, salesRepFilter, teamFilter, isAdmin, isSuperAdmin]);
+  }, [dateRange, customStartDate, customEndDate, personId, includeTeam, isAdmin, isSuperAdmin]);
 
   const activeTeams = teamsList;
 
@@ -413,64 +409,8 @@ export default function RecorderHubDashboard() {
     return rawAgentName || c.counselorName || derivedName || (cleanDev ? `Counselor (${cleanDev})` : 'Counselor Agent');
   };
 
-  const canUserAccessCall = (call: any) => {
-    if (isSuperAdmin || isAdmin || isManager) return true;
-
-    const resolvedCounselor = resolveCounselorName(call).toLowerCase().trim();
-    const callEmail = (call.counselorEmail || call.email || '').toLowerCase().trim();
-    const myEmailLower = (userEmail || '').toLowerCase().trim();
-    const myNamePrefix = myEmailLower ? myEmailLower.split('@')[0] : '';
-
-    if (isTeamLead) {
-      const myUserObj = (counselorsList || []).find((c) => (c.email || '').toLowerCase().trim() === myEmailLower);
-      const myFullName = myUserObj ? `${myUserObj.firstName || ''} ${myUserObj.lastName || ''}`.trim().toLowerCase() : '';
-      const myFirstName = myUserObj?.firstName ? myUserObj.firstName.toLowerCase().trim() : '';
-      const myAgentName = (call.agentName || call.counselorName || '').toLowerCase().trim();
-
-      const isMyOwn =
-        (callEmail && callEmail === myEmailLower) ||
-        (myFullName && resolvedCounselor === myFullName) ||
-        (myFirstName && (resolvedCounselor === myFirstName || myAgentName === myFirstName)) ||
-        (myNamePrefix && (resolvedCounselor === myNamePrefix || myAgentName === myNamePrefix));
-
-      if (isMyOwn) return true;
-
-      // Check direct team match
-      const callTeamName = (call.team || call.teamName || call.department || '').toLowerCase().trim();
-      if (callTeamName && myManagedTeams.some((t) => (t.name || '').toLowerCase().trim() === callTeamName)) {
-        return true;
-      }
-
-      return myTeamMemberIdentifiers.some((identifier) => {
-        if (!identifier || identifier.length < 2) return false;
-        const idLower = identifier.toLowerCase().trim();
-        return (
-          resolvedCounselor === idLower ||
-          (callEmail && (callEmail === idLower || callEmail.split('@')[0] === idLower)) ||
-          (call.agentName && call.agentName.toLowerCase().trim() === idLower) ||
-          (call.counselorName && call.counselorName.toLowerCase().trim() === idLower) ||
-          (call.userId && call.userId.toString() === idLower)
-        );
-      });
-    }
-
-    if (isCounselor) {
-      const myUserObj = (counselorsList || []).find((c) => (c.email || '').toLowerCase().trim() === myEmailLower);
-      const myFullName = myUserObj ? `${myUserObj.firstName || ''} ${myUserObj.lastName || ''}`.trim().toLowerCase() : '';
-      const myFirstName = myUserObj?.firstName ? myUserObj.firstName.toLowerCase().trim() : '';
-      const myAgentName = (call.agentName || call.counselorName || '').toLowerCase().trim();
-
-      const isMyOwn =
-        (callEmail && callEmail === myEmailLower) ||
-        (myFullName && resolvedCounselor === myFullName) ||
-        (myFirstName && (resolvedCounselor === myFirstName || myAgentName === myFirstName)) ||
-        (myNamePrefix && (resolvedCounselor === myNamePrefix || myAgentName === myNamePrefix));
-
-      return Boolean(isMyOwn);
-    }
-
-    return true;
-  };
+  // The server already returns only calls this user may see (own + everyone reporting to them)
+  const canUserAccessCall = (_call: any) => true;
 
   const uniqueCounselors = useMemo(() => {
     const names = new Set<string>();
@@ -498,137 +438,23 @@ export default function RecorderHubDashboard() {
     return Array.from(names).filter(Boolean).sort((a, b) => a.localeCompare(b));
   }, [counselorsList, calls]);
 
-  const displayedTeams = useMemo(() => {
-    if (isSuperAdmin || isAdmin || isManager) {
-      const userCreatedTeams = teamsList.map((t) => t.name).filter(Boolean);
-      const callTeams = calls.map((c) => c.team || c.teamName || c.department).filter(Boolean);
-      const counselorTeams = counselorsList.map((u) => u.team || u.teamName || u.department).filter(Boolean);
-      const uniqueRealTeams = Array.from(new Set([...userCreatedTeams, ...callTeams, ...counselorTeams]));
+  // People picked in the Person filter (the person, plus their team when "With their team")
+  const selectedPeople = useMemo(
+    () => (personId ? getPersonWithTeam(filterPeople, personId, includeTeam) : []),
+    [filterPeople, personId, includeTeam]
+  );
+  const selectedPerson = selectedPeople[0] || null;
+  const filterLabel = selectedPerson
+    ? `${selectedPerson.name}${includeTeam && selectedPeople.length > 1 ? ' + team' : ''}`
+    : peopleSeeAll ? 'Everyone' : 'Everyone in my team';
 
-      return uniqueRealTeams.filter(
-        (name) =>
-          name !== 'Global Sales' &&
-          name !== 'NCLEX Counselors' &&
-          name !== 'DHA Counselors' &&
-          name !== 'Sales Team'
-      );
-    }
+  // Report rows: the selected people, or everyone this user may see (the server already limits both)
+  const displayedCounselors = useMemo(
+    () => (selectedPerson ? selectedPeople.map((p) => p.name) : uniqueCounselors),
+    [selectedPerson, selectedPeople, uniqueCounselors]
+  );
 
-    if (isTeamLead && myManagedTeams.length > 0) {
-      return myManagedTeams.map((t) => t.name).filter(Boolean);
-    }
-    if (isCounselor) {
-      return [];
-    }
-    const userCreatedTeams = teamsList.map((t) => t.name).filter(Boolean);
-    const callTeams = calls.map((c) => c.team || c.teamName || c.department).filter(Boolean);
-    const counselorTeams = counselorsList.map((u) => u.team || u.teamName || u.department).filter(Boolean);
-    const uniqueRealTeams = Array.from(new Set([...userCreatedTeams, ...callTeams, ...counselorTeams]));
-
-    return uniqueRealTeams.filter(
-      (name) =>
-        name !== 'Global Sales' &&
-        name !== 'NCLEX Counselors' &&
-        name !== 'DHA Counselors' &&
-        name !== 'Sales Team'
-    );
-  }, [isSuperAdmin, isAdmin, isManager, isTeamLead, isCounselor, myManagedTeams, teamsList, calls, counselorsList]);
-
-  const displayedCounselors = useMemo(() => {
-    if (isSuperAdmin || isAdmin || isManager) {
-      return uniqueCounselors;
-    }
-
-    if (isTeamLead) {
-      const allowedNames = new Set<string>();
-
-      const myEmailLower = (userEmail || '').toLowerCase().trim();
-      const myNamePrefix = myEmailLower ? myEmailLower.split('@')[0] : '';
-      if (myEmailLower) allowedNames.add(myEmailLower);
-      if (myNamePrefix) allowedNames.add(myNamePrefix);
-
-      const myUserObj = (counselorsList || []).find((c) => (c.email || '').toLowerCase().trim() === myEmailLower);
-      if (myUserObj) {
-        const full = `${myUserObj.firstName || ''} ${myUserObj.lastName || ''}`.trim();
-        if (full) allowedNames.add(full);
-      }
-
-      myManagedTeams.forEach((team) => {
-        const teamNameLower = (team.name || '').toLowerCase().trim();
-
-        (counselorsList || []).forEach((c) => {
-          const cTeam = (c.team || c.teamName || c.department || '').toLowerCase().trim();
-          const cEmail = (c.email || '').toLowerCase().trim();
-          const cId = c._id ? String(c._id) : '';
-          const cFull = `${c.firstName || ''} ${c.lastName || ''}`.trim();
-
-          const isInTeamMembers = Array.isArray(team.members) && team.members.some((m: string) => {
-            if (!m) return false;
-            const mClean = m.toLowerCase().trim();
-            return (
-              mClean === cEmail ||
-              mClean === cId ||
-              (cFull && mClean === cFull.toLowerCase()) ||
-              (c.firstName && mClean === c.firstName.toLowerCase()) ||
-              mClean === cEmail.split('@')[0]
-            );
-          });
-
-          if (isInTeamMembers || (teamNameLower && cTeam === teamNameLower)) {
-            if (cFull) allowedNames.add(cFull);
-            if (c.name) allowedNames.add(c.name.trim());
-            if (c.email) allowedNames.add(c.email.split('@')[0]);
-          }
-        });
-
-        if (Array.isArray(team.members)) {
-          team.members.forEach((m: string) => {
-            if (m && m.trim()) allowedNames.add(m.trim());
-          });
-        }
-      });
-
-      const filtered = uniqueCounselors.filter((c) => {
-        const cLower = c.toLowerCase().trim();
-        if (allowedNames.has(c)) return true;
-        if (Array.from(allowedNames).some((a) => a.toLowerCase().trim() === cLower)) {
-          return true;
-        }
-        return myTeamMemberIdentifiers.some((id) => id && id.toLowerCase().trim() === cLower);
-      });
-
-      return filtered.length > 0 ? filtered : uniqueCounselors;
-    }
-
-    if (isCounselor) {
-      const myEmailLower = (userEmail || '').toLowerCase().trim();
-      const myUserObj = (counselorsList || []).find((c) => (c.email || '').toLowerCase().trim() === myEmailLower);
-      const myFullName = myUserObj ? `${myUserObj.firstName || ''} ${myUserObj.lastName || ''}`.trim().toLowerCase() : '';
-      const myFirstName = myUserObj?.firstName ? myUserObj.firstName.toLowerCase().trim() : '';
-
-      const matched = uniqueCounselors.filter((c) => {
-        const cLower = c.toLowerCase().trim();
-        return (
-          cLower === myEmailLower ||
-          (myFullName && cLower === myFullName) ||
-          (myFirstName && cLower === myFirstName)
-        );
-      });
-      return matched.length > 0 ? matched : [myFullName || myFirstName || (userEmail ? userEmail.split('@')[0] : 'My Calls')];
-    }
-    return uniqueCounselors;
-  }, [isSuperAdmin, isAdmin, isManager, isTeamLead, isCounselor, uniqueCounselors, myManagedTeams, myTeamMemberIdentifiers, counselorsList, userEmail]);
-
-  const handleCategoryChange = (val: string) => {
-    setSalesRepFilter(val);
-    if (val === 'Individual' || val === 'Counselors') {
-      setTeamFilter('All Counselors');
-    } else {
-      setTeamFilter('All Teams');
-    }
-  };
-
-  // Filter calls by Role Access, Date Range & Sales Rep / Team Selection
+  // Filter calls by Date Range (role access and the Person filter are applied by the server)
   const validCalls = (calls || []).filter((c) => {
     if (!c) return false;
     if (!canUserAccessCall(c)) return false;
@@ -638,137 +464,7 @@ export default function RecorderHubDashboard() {
       return false;
     }
 
-    // Sales Rep / Team Filter
-    if (salesRepFilter === 'Individual' || salesRepFilter === 'Counselors') {
-      if (teamFilter && teamFilter !== 'All Counselors') {
-        const targetClean = teamFilter.replace(/\s+/g, ' ').trim().toLowerCase();
-        const userClean = resolveCounselorName(c).replace(/\s+/g, ' ').trim().toLowerCase();
-        const callEmail = (c.counselorEmail || c.email || '').toLowerCase().trim();
-        const agentNameClean = (c.agentName || c.counselorName || '').replace(/\s+/g, ' ').trim().toLowerCase();
-
-        const targetCounselor = (counselorsList || []).find((u) => {
-          const fn = `${(u.firstName || '').trim()} ${(u.lastName || '').trim()}`.replace(/\s+/g, ' ').trim().toLowerCase();
-          const f1 = (u.firstName || '').trim().toLowerCase();
-          const em = (u.email || '').trim().toLowerCase();
-          return fn === targetClean || em === targetClean || (f1 === targetClean && !u.lastName);
-        });
-
-        const targetEmail = targetCounselor?.email?.toLowerCase().trim();
-        const targetFullName = targetCounselor ? `${(targetCounselor.firstName || '').trim()} ${(targetCounselor.lastName || '').trim()}`.replace(/\s+/g, ' ').trim().toLowerCase() : '';
-
-        const matchesIndividual =
-          userClean === targetClean ||
-          (targetFullName && userClean === targetFullName) ||
-          (targetEmail && callEmail && callEmail === targetEmail) ||
-          (agentNameClean && (agentNameClean === targetClean || (targetFullName && agentNameClean === targetFullName)));
-
-        if (!matchesIndividual) {
-          return false;
-        }
-      }
-    } else if (salesRepFilter === 'Teams') {
-      if (teamFilter && teamFilter !== 'All Teams') {
-        const targetLower = teamFilter.toLowerCase().trim();
-        const callDirectTeam = (c.team || c.teamName || c.department || '').toLowerCase().trim();
-        
-        if (callDirectTeam && callDirectTeam === targetLower) {
-          // Direct match
-        } else {
-          // Check if counselor/agent belongs to this team
-          const teamObj = teamsList.find((t) => (t.name || '').toLowerCase().trim() === targetLower);
-          const memberIdentifiers = new Set<string>();
-
-          if (teamObj) {
-            if (teamObj.teamLeadEmail) memberIdentifiers.add(teamObj.teamLeadEmail.toLowerCase().trim());
-            if (teamObj.admin) {
-              const adm = teamObj.admin.toLowerCase().trim();
-              memberIdentifiers.add(adm);
-              const admPrefix = adm.split('@')[0];
-              if (admPrefix) memberIdentifiers.add(admPrefix);
-            }
-            if (Array.isArray(teamObj.admins)) {
-              teamObj.admins.forEach((a: string) => {
-                if (a) {
-                  const aLower = a.toLowerCase().trim();
-                  memberIdentifiers.add(aLower);
-                  const aPrefix = aLower.split('@')[0];
-                  if (aPrefix) memberIdentifiers.add(aPrefix);
-                }
-              });
-            }
-            if (Array.isArray(teamObj.members)) {
-              teamObj.members.forEach((m: string) => {
-                if (m) {
-                  const mLower = m.toLowerCase().trim();
-                  memberIdentifiers.add(mLower);
-
-                  // Cross-reference with counselorsList
-                  if (Array.isArray(counselorsList)) {
-                    counselorsList.forEach((c) => {
-                      const cEmail = (c.email || '').toLowerCase().trim();
-                      const cFull = `${c.firstName || ''} ${c.lastName || ''}`.toLowerCase().trim();
-                      const cFirst = (c.firstName || '').toLowerCase().trim();
-                      const cPref = cEmail.split('@')[0];
-                      const cId = c._id ? c._id.toString() : '';
-                      if (
-                        cEmail === mLower ||
-                        cFull === mLower ||
-                        cFirst === mLower ||
-                        cPref === mLower ||
-                        cId === mLower
-                      ) {
-                        if (cEmail) {
-                          memberIdentifiers.add(cEmail);
-                          memberIdentifiers.add(cPref);
-                        }
-                        if (cFull) memberIdentifiers.add(cFull);
-                        if (c.firstName) memberIdentifiers.add(c.firstName.toLowerCase().trim());
-                        if (c._id) memberIdentifiers.add(c._id.toString());
-                      }
-                    });
-                  }
-                }
-              });
-            }
-          }
-
-          if (Array.isArray(counselorsList)) {
-            counselorsList.forEach((counselor: any) => {
-              const cTeam = (counselor.team || counselor.teamName || counselor.department || '').toLowerCase().trim();
-              if (cTeam === targetLower) {
-                if (counselor.email) {
-                  const emailLower = counselor.email.toLowerCase().trim();
-                  memberIdentifiers.add(emailLower);
-                  const emailPrefix = emailLower.split('@')[0];
-                  if (emailPrefix) memberIdentifiers.add(emailPrefix);
-                }
-                const fullName = `${counselor.firstName || ''} ${counselor.lastName || ''}`.trim().toLowerCase();
-                if (fullName) memberIdentifiers.add(fullName);
-                if (counselor.firstName) memberIdentifiers.add(counselor.firstName.toLowerCase().trim());
-                if (counselor._id) memberIdentifiers.add(counselor._id.toString());
-                if (counselor.id) memberIdentifiers.add(counselor.id.toString());
-              }
-            });
-          }
-
-          const callEmail = (c.counselorEmail || c.email || '').toLowerCase().trim();
-          const callAgent = (c.agentName || c.counselorName || c.userName || c.user || '').toLowerCase().trim();
-          const resolved = resolveCounselorName(c).toLowerCase().trim();
-          const callUserId = (c.userId || '').toString().toLowerCase().trim();
-
-          const isDirectMember =
-            (callEmail && memberIdentifiers.has(callEmail)) ||
-            (callUserId && memberIdentifiers.has(callUserId)) ||
-            (resolved && memberIdentifiers.has(resolved)) ||
-            (callAgent && memberIdentifiers.has(callAgent));
-
-          if (!isDirectMember) {
-            return false;
-          }
-        }
-      }
-    }
-
+    // Person filter is applied by the server (personId / includeTeam)
     return true;
   });
 
@@ -1136,14 +832,13 @@ export default function RecorderHubDashboard() {
         trackClientActivity({
           action: 'EXPORT_REPORT',
           actionCategory: 'EXPORTS',
-          description: `Exported Call Analytics Report Excel (${userActivityRows.length} counselors, Date: ${dateRange}, Team: ${teamFilter})`,
+          description: `Exported Call Analytics Report Excel (${userActivityRows.length} counselors, Date: ${dateRange}, Filter: ${filterLabel})`,
           path: '/dashboard',
           details: {
             exportCount: userActivityRows.length,
             format: 'xlsx',
             dateRange,
-            teamFilter,
-            salesRepFilter,
+            personFilter: filterLabel,
           },
         });
       }).catch(() => {});
@@ -1161,14 +856,13 @@ export default function RecorderHubDashboard() {
         trackClientActivity({
           action: 'EXPORT_REPORT',
           actionCategory: 'EXPORTS',
-          description: `Exported Call Analytics Report CSV (${userActivityRows.length} counselors, Date: ${dateRange}, Team: ${teamFilter})`,
+          description: `Exported Call Analytics Report CSV (${userActivityRows.length} counselors, Date: ${dateRange}, Filter: ${filterLabel})`,
           path: '/dashboard',
           details: {
             exportCount: userActivityRows.length,
             format: 'csv',
             dateRange,
-            teamFilter,
-            salesRepFilter,
+            personFilter: filterLabel,
           },
         });
       }).catch(() => {});
@@ -1273,51 +967,23 @@ export default function RecorderHubDashboard() {
               </div>
             </div>
 
-            <div>
-              <label className="block text-xs font-bold text-slate-900 mb-1.5">Select sales reps</label>
-              <div className="flex items-center space-x-3">
-                <div className="relative">
-                  <select
-                    value={salesRepFilter}
-                    onChange={(e) => handleCategoryChange(e.target.value)}
-                    className="appearance-none bg-white border border-slate-200 text-slate-800 text-sm font-medium rounded-lg px-4 py-2 pr-8 shadow-sm focus:outline-none focus:ring-2 focus:ring-rose-500/20 cursor-pointer"
-                  >
-                    <option value="Teams">Teams</option>
-                    <option value="Individual">Individual</option>
-                  </select>
-                  <ChevronDown className="w-4 h-4 text-slate-400 absolute right-2.5 top-3 pointer-events-none" />
-                </div>
-
-                <div className="relative">
-                  <select
-                    value={teamFilter}
-                    onChange={(e) => setTeamFilter(e.target.value)}
-                    className="appearance-none bg-white border border-slate-200 text-slate-800 text-sm font-medium rounded-lg px-4 py-2 pr-8 shadow-sm focus:outline-none focus:ring-2 focus:ring-rose-500/20 cursor-pointer"
-                  >
-                    {salesRepFilter === 'Individual' || salesRepFilter === 'Counselors' ? (
-                      <>
-                        <option value="All Counselors">All Counselors</option>
-                        {displayedCounselors.map((counselor) => (
-                          <option key={counselor} value={counselor}>
-                            {counselor}
-                          </option>
-                        ))}
-                      </>
-                    ) : (
-                      <>
-                        <option value="All Teams">All Teams</option>
-                        {displayedTeams.map((team) => (
-                          <option key={team} value={team}>
-                            {team}
-                          </option>
-                        ))}
-                      </>
-                    )}
-                  </select>
-                  <ChevronDown className="w-4 h-4 text-slate-400 absolute right-2.5 top-3 pointer-events-none" />
-                </div>
+            {/* Person filter: hidden when this user can only see themselves (e.g. a counselor) */}
+            {filterPeople.length > 1 && (
+              <div>
+                <label className="block text-xs font-bold text-slate-900 mb-1.5">Person</label>
+                <PersonFilter
+                  people={filterPeople}
+                  isSuperAdmin={peopleSeeAll}
+                  personId={personId}
+                  includeTeam={includeTeam}
+                  onPersonChange={(id) => {
+                    setPersonId(id);
+                    setIncludeTeam(true);
+                  }}
+                  onIncludeTeamChange={setIncludeTeam}
+                />
               </div>
-            </div>
+            )}
           </div>
 
           {/* Right Action Icons & Excel / CSV Export */}
@@ -1349,9 +1015,9 @@ export default function RecorderHubDashboard() {
         {/* Section 1: Overview Card */}
         <section className="mb-10">
           <h2 className="text-xl font-bold text-slate-900 mb-4 tracking-tight">
-            {isTeamLead
-              ? `Team Overview • ${myManagedTeams[0]?.name || 'My Team'}`
-              : isCounselor
+            {selectedPerson
+              ? `Call activity • ${filterLabel}`
+              : filterPeople.length === 1
               ? 'Your Personal Call Activity Overview'
               : 'Get an overview of your call activity'}
           </h2>
@@ -1386,7 +1052,7 @@ export default function RecorderHubDashboard() {
         </section>
 
         {/* Admin Live User Activity & Dashboard Sessions Widget */}
-        {(isAdmin || isSuperAdmin) && (
+        {isSuperAdmin && (
           <section className="mb-10">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-3">
               <div>

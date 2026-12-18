@@ -1,5 +1,16 @@
 import mongoose, { Schema } from 'mongoose';
 
+const WelcomeInvitationSchema = new Schema(
+  {
+    pending: { type: Boolean, required: true },
+    passwordFingerprint: String,
+    tokenHash: String,
+    expiresAt: Date,
+    resendAvailableAt: Date,
+  },
+  { _id: false },
+);
+
 const UserSchema = new Schema(
   {
     email: { type: String, required: true },
@@ -7,6 +18,9 @@ const UserSchema = new Schema(
     firstName: { type: String, required: true },
     lastName: { type: String, default: '' },
     role: { type: String, default: 'COUNSELOR' },
+    // _ids of the users this person reports to (can be more than one manager). Empty for the top of the tree.
+    // Older records may hold a single id string; read it through toManagerIdList().
+    reportsTo: { type: [String], default: [], index: true },
     phoneNumber: { type: String, default: '' },
     organizationId: { type: String, default: '65c1f0000000000000000001' },
     isActive: { type: Boolean, default: true },
@@ -14,6 +28,7 @@ const UserSchema = new Schema(
     resignedAt: { type: Date },
     resetPasswordTokenHash: { type: String },
     resetPasswordExpiresAt: { type: Date },
+    welcomeInvitation: { type: WelcomeInvitationSchema, select: false },
   },
   { timestamps: true },
 );
@@ -55,6 +70,8 @@ const DeviceSchema = new Schema(
   {
     organizationId: { type: String, default: '65c1f0000000000000000001' },
     userId: { type: String },
+    // Owner's login email (sent by the app on register); links the device to a user for hierarchy scoping
+    counselorEmail: { type: String, lowercase: true, trim: true },
     agentName: { type: String, default: 'Counselor Agent' },
     deviceId: { type: String, required: true },
     deviceModel: { type: String, default: 'Xiaomi Phone' },
@@ -201,7 +218,8 @@ UserSessionSchema.index({ userEmail: 1, lastActiveAt: -1 });
 UserSessionSchema.index({ sessionId: 1 });
 UserSessionSchema.index({ organizationId: 1, lastActiveAt: -1 });
 
-export const UserModel = mongoose.models.User || mongoose.model('User', UserSchema);
+export const UserModel: mongoose.Model<mongoose.InferSchemaType<typeof UserSchema>> =
+  mongoose.models.User || mongoose.model('User', UserSchema);
 export const CallModel = mongoose.models.Call || mongoose.model('Call', CallSchema);
 export const DeviceModel = mongoose.models.Device || mongoose.model('Device', DeviceSchema);
 export const TeamModel = mongoose.models.Team || mongoose.model('Team', TeamSchema);

@@ -25,6 +25,7 @@ import {
   Info,
   Shield,
   KeyRound,
+  Mail,
   Lock,
   Eye,
   EyeOff,
@@ -37,7 +38,8 @@ import { ApkReleaseManagerModal } from '@/components/ApkReleaseManagerModal';
 
 function CounselorsAndTeamsInner() {
   const { role: userRole, email: userEmail, isSuperAdmin, isAdmin, isManager, isCounselor } = useUserRole();
-  const hasAdminAccess = isAdmin || isSuperAdmin;
+  // Only Super Admin can create/edit users and teams; Admin and Managers are view-only
+  const hasAdminAccess = isSuperAdmin;
   const searchParams = useSearchParams();
   const currentView = searchParams.get('view') || 'teams';
 
@@ -56,6 +58,7 @@ function CounselorsAndTeamsInner() {
   const [editNewPassword, setEditNewPassword] = useState('');
   const [showEditPassword, setShowEditPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [resendingWelcomeEmail, setResendingWelcomeEmail] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [isApkModalOpen, setIsApkModalOpen] = useState(false);
 
@@ -99,9 +102,10 @@ function CounselorsAndTeamsInner() {
   const [firstName, setFirstName] = useState('');
   const [lastName, setLastName] = useState('');
   const [email, setEmail] = useState('');
+  const [phoneNumber, setPhoneNumber] = useState('');
   const [role, setRole] = useState('SALES');
   const [isActiveStatus, setIsActiveStatus] = useState(true);
-  const [password, setPassword] = useState('Academically@01');
+  const [password, setPassword] = useState('');
 
   const fetchCounselors = async () => {
     try {
@@ -153,6 +157,19 @@ function CounselorsAndTeamsInner() {
     });
     return Array.from(map.values());
   };
+
+  // Hierarchy level labels shown in the user forms and list
+  const getHierarchyRoleLabel = (r?: string) => {
+    const v = (r || '').toUpperCase();
+    if (v === 'ADMIN' || v === 'COMPANY_ADMIN') return 'Admin (L1)';
+    if (v === 'MANAGER' || v === 'SALES_MANAGER') return 'Sales Manager (L2)';
+    if (v === 'TEAM_LEAD') return 'Team Lead (L3)';
+    if (v === 'GUEST') return 'Guest';
+    return 'Counselor (L4)';
+  };
+
+  const getCounselorDisplayName = (c: any) =>
+    `${c?.firstName || ''} ${c?.lastName || ''}`.trim() || c?.email || 'Unknown';
 
   const getCounselorId = (counselor: any) => {
     if (!counselor) return '';
@@ -470,24 +487,32 @@ function CounselorsAndTeamsInner() {
     e.preventDefault();
     try {
       setSubmitting(true);
+      const response = await fetch('/api/v1/auth/register', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          firstName, lastName, email, role, pass: password,
+          phoneNumber: phoneNumber.trim() || undefined,
+        }),
+      });
+      const saved = await response.json();
+      if (!response.ok) throw new Error(saved.message || 'Could not create counselor.');
+
       const newEntry = {
-        _id: `c-${Date.now()}`,
+        _id: saved._id,
         firstName: firstName.trim(),
         lastName: lastName.trim(),
         email: email.trim().toLowerCase(),
+        phoneNumber: saved.phoneNumber || '',
         role: role,
+        welcomeEmailPending: saved.welcomeEmailPending === true,
       };
 
       setCounselors((prev) => [newEntry, ...prev.filter((item) => item.email !== newEntry.email)]);
-      setToastMessage(`Successfully provisioned Counselor ID for ${firstName}!`);
+      const createdMessage = `Successfully provisioned Counselor ID for ${firstName}!`;
+      setToastMessage(saved.message || (saved.welcomeEmailStatus === 'sent' ? `${createdMessage} Welcome email sent.` : createdMessage));
       setIsCreateModalOpen(false);
       resetForm();
-
-      await fetch('/api/v1/auth/register', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ firstName, lastName, email, role, pass: password }),
-      });
 
       try {
         import('@/lib/activity-tracker').then(({ trackClientActivity }) => {
@@ -502,8 +527,27 @@ function CounselorsAndTeamsInner() {
       } catch (e) {}
     } catch (err: any) {
       console.error('Error creating counselor:', err);
+      setToastMessage(err.message || 'Could not create counselor.');
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleResendWelcomeEmail = async (counselor: any) => {
+    setResendingWelcomeEmail(true);
+    try {
+      const id = getCounselorId(counselor);
+      const response = await fetch(`/api/v1/auth/counselors/${encodeURIComponent(id)}/welcome-email`, { method: 'POST' });
+      const result = await response.json();
+      if (response.status === 409) {
+        await fetchCounselors();
+      }
+      setToastMessage(result.message || 'Could not resend the welcome email.');
+    } catch {
+      setToastMessage('Could not resend the welcome email.');
+    } finally {
+      setResendingWelcomeEmail(false);
+      setTimeout(() => setToastMessage(null), 5000);
     }
   };
 
@@ -513,6 +557,31 @@ function CounselorsAndTeamsInner() {
     const targetId = getCounselorId(editingCounselor);
     const isGuestRole = role === 'GUEST';
 
+    try {
+      setSubmitting(true);
+      const response = await fetch(`/api/v1/auth/counselors?id=${encodeURIComponent(targetId)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          firstName: firstName.trim(),
+          lastName: lastName.trim(),
+          email: email.trim().toLowerCase(),
+          phoneNumber: phoneNumber.trim(),
+          role,
+          isGuest: isGuestRole,
+          isActive: isGuestRole ? false : isActiveStatus,
+          password: editNewPassword.trim() || undefined,
+        }),
+      });
+      const saved = await response.json();
+      if (!response.ok || !saved) throw new Error(saved?.message || 'Could not save counselor details.');
+    } catch (err: any) {
+      setToastMessage(err.message || 'Could not save counselor details.');
+      return;
+    } finally {
+      setSubmitting(false);
+    }
+
     setCounselors((prev) =>
       prev.map((item) => {
         if (getCounselorId(item) === targetId || item.email === editingCounselor.email) {
@@ -521,6 +590,7 @@ function CounselorsAndTeamsInner() {
             firstName: firstName.trim() || item.firstName,
             lastName: lastName.trim() || item.lastName,
             email: email.trim().toLowerCase() || item.email,
+            phoneNumber: phoneNumber.trim(),
             role: role || item.role,
             isGuest: isGuestRole,
             isActive: isGuestRole ? false : isActiveStatus,
@@ -531,19 +601,6 @@ function CounselorsAndTeamsInner() {
       })
     );
 
-    const updatePayload: any = {
-      firstName: firstName.trim(),
-      lastName: lastName.trim(),
-      email: email.trim().toLowerCase(),
-      role: role,
-      isGuest: isGuestRole,
-      isActive: isGuestRole ? false : isActiveStatus,
-    };
-
-    if (editNewPassword.trim()) {
-      updatePayload.password = editNewPassword.trim();
-    }
-
     setToastMessage(`Updated details${editNewPassword.trim() ? ' & password' : ''} for ${firstName || email}!`);
     setEditingCounselor(null);
     setEditNewPassword('');
@@ -551,12 +608,6 @@ function CounselorsAndTeamsInner() {
     resetForm();
 
     try {
-      await fetch(`/api/v1/auth/counselors?id=${encodeURIComponent(targetId)}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(updatePayload),
-      });
-
       import('@/lib/activity-tracker').then(({ trackClientActivity }) => {
         trackClientActivity({
           action: 'UPDATE_USER',
@@ -905,6 +956,7 @@ function CounselorsAndTeamsInner() {
     setFirstName(counselor.firstName || '');
     setLastName(counselor.lastName || '');
     setEmail(counselor.email || '');
+    setPhoneNumber(counselor.phoneNumber || '');
     const isG = Boolean(counselor.isGuest || (counselor.role || '').toUpperCase() === 'GUEST');
     setRole(isG ? 'GUEST' : (counselor.role || 'COUNSELOR'));
     setIsActiveStatus(!isG && counselor.isActive !== false);
@@ -916,9 +968,10 @@ function CounselorsAndTeamsInner() {
     setFirstName('');
     setLastName('');
     setEmail('');
+    setPhoneNumber('');
     setRole('COUNSELOR');
     setIsActiveStatus(true);
-    setPassword('Academically@01');
+    setPassword('');
     setEditNewPassword('');
     setShowEditPassword(false);
     setTimeout(() => setToastMessage(null), 4000);
@@ -1510,6 +1563,15 @@ function CounselorsAndTeamsInner() {
                                   {c.role}
                                 </span>
                               )}
+                              {c.reportsTo && (() => {
+                                const ids = (Array.isArray(c.reportsTo) ? c.reportsTo : [c.reportsTo]).map(String);
+                                const managers = counselors.filter((m) => ids.includes(getCounselorId(m)));
+                                return managers.length > 0 ? (
+                                  <div className="mt-1 text-[11px] text-slate-500" title="Reports to">
+                                    ↳ {managers.map(getCounselorDisplayName).join(', ')}
+                                  </div>
+                                ) : null;
+                              })()}
                             </td>
 
                             {/* STATUS */}
@@ -1633,6 +1695,18 @@ function CounselorsAndTeamsInner() {
                                   >
                                     <Shield className="w-4 h-4 stroke-[1.75]" />
                                   </button>
+                                  {c.welcomeEmailPending && !isGuestUser && c.isActive !== false && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleResendWelcomeEmail(c)}
+                                      disabled={resendingWelcomeEmail}
+                                      title="Resend welcome email"
+                                      aria-label="Resend welcome email"
+                                      className="text-slate-400 hover:text-slate-700 transition-colors p-1.5 rounded-md hover:bg-slate-100 cursor-pointer disabled:opacity-50"
+                                    >
+                                      <Mail className="w-4 h-4 stroke-[1.75]" />
+                                    </button>
+                                  )}
                                   <button
                                     onClick={() => handleDeleteCounselor(c)}
                                     title="Delete User"
@@ -2152,6 +2226,17 @@ function CounselorsAndTeamsInner() {
                   />
                 </div>
 
+                <div>
+                  <label htmlFor="create-counselor-phone" className="block text-xs font-bold text-slate-700 mb-1">Counselor Number</label>
+                  <input
+                    id="create-counselor-phone"
+                    type="tel"
+                    value={phoneNumber}
+                    onChange={(e) => setPhoneNumber(e.target.value)}
+                    className="w-full bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-rose-500/20"
+                  />
+                </div>
+
                 <div className="grid grid-cols-2 gap-3">
                   <div>
                     <label className="block text-xs font-bold text-slate-700 mb-1">Assigned Role</label>
@@ -2166,10 +2251,10 @@ function CounselorsAndTeamsInner() {
                       }}
                       className="w-full bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-rose-500/20 cursor-pointer"
                     >
-                      <option value="SALES">Sales</option>
-                      <option value="ADMIN">Admin</option>
-                      <option value="MANAGER">Manager</option>
-                      <option value="TEAM_LEAD">Team Lead</option>
+                      <option value="ADMIN">Admin (L1) – sees own branch, view only</option>
+                      <option value="MANAGER">Sales Manager (L2) – sees own team, view only</option>
+                      <option value="TEAM_LEAD">Team Lead (L3) – sees own team</option>
+                      <option value="SALES">Counselor (L4) – sees own calls</option>
                       <option value="GUEST">Guest (Resigned)</option>
                     </select>
                   </div>
@@ -2212,10 +2297,12 @@ function CounselorsAndTeamsInner() {
                 )}
 
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">Initial Password</label>
+                  <label htmlFor="create-user-password" className="block text-xs font-bold text-slate-700 mb-1">Initial Password (Optional)</label>
                   <input
-                    type="text"
-                    required
+                    id="create-user-password"
+                    type="password"
+                    autoComplete="new-password"
+                    placeholder="Leave blank to let the user set it by email"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     className="w-full bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-xs font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-rose-500/20"
@@ -2298,6 +2385,17 @@ function CounselorsAndTeamsInner() {
                   />
                 </div>
 
+                <div>
+                  <label htmlFor="edit-counselor-phone" className="block text-xs font-bold text-slate-700 mb-1">Counselor Number</label>
+                  <input
+                    id="edit-counselor-phone"
+                    type="tel"
+                    value={phoneNumber}
+                    onChange={(e) => setPhoneNumber(e.target.value)}
+                    className="w-full bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-rose-500/20"
+                  />
+                </div>
+
                 <div className="grid grid-cols-2 gap-3">
                   <div>
                     <label className="block text-xs font-bold text-slate-700 mb-1">Assigned Role</label>
@@ -2312,10 +2410,10 @@ function CounselorsAndTeamsInner() {
                       }}
                       className="w-full bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-rose-500/20 cursor-pointer"
                     >
-                      <option value="SALES">Sales</option>
-                      <option value="ADMIN">Admin</option>
-                      <option value="MANAGER">Manager</option>
-                      <option value="TEAM_LEAD">Team Lead</option>
+                      <option value="ADMIN">Admin (L1) – sees own branch, view only</option>
+                      <option value="MANAGER">Sales Manager (L2) – sees own team, view only</option>
+                      <option value="TEAM_LEAD">Team Lead (L3) – sees own team</option>
+                      <option value="SALES">Counselor (L4) – sees own calls</option>
                       <option value="GUEST">Guest (Resigned)</option>
                     </select>
                   </div>

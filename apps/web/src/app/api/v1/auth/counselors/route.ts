@@ -6,6 +6,7 @@ import { COUNSELORS_CACHE_KEY, COUNSELORS_CACHE_TTL } from '@/lib/cache-service'
 import mongoose from 'mongoose';
 import bcrypt from 'bcryptjs';
 import { requireSession, requireAdmin } from '@/lib/require-session';
+import { canViewAllCalls, getAccessLevel, getUsersInScope, toManagerIdList, validateReportsTo } from '@/lib/access-control';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -15,13 +16,21 @@ export async function GET(req: Request) {
   if (!auth.ok) return auth.response;
   try {
     await connectToDatabase();
+    const level = getAccessLevel(auth.user?.role);
+    const showPhoneNumbers = level === 'SUPER_ADMIN' || level === 'ADMIN' || level === 'MANAGER';
+    const showWelcomeStatus = level === 'SUPER_ADMIN';
+
+    // Hierarchy: Super Admin / Admin list everyone; others list only themselves and their branch
+    const userFilter: any = { role: { $ne: 'SUPER_ADMIN' } };
+    if (!canViewAllCalls(auth.user)) {
+      const inScope = await getUsersInScope(auth.user);
+      userFilter._id = { $in: inScope.map((u) => u._id) };
+    }
 
     const [counselors, devices, latestRelease] = await Promise.all([
       (UserModel as any)
-        .find({
-          role: { $ne: 'SUPER_ADMIN' },
-        })
-        .select('-passwordHash')
+        .find(userFilter)
+        .select(showWelcomeStatus ? '-passwordHash +welcomeInvitation' : '-passwordHash')
         .sort({ createdAt: -1 })
         .lean()
         .exec(),
@@ -56,7 +65,7 @@ export async function GET(req: Request) {
     const latestVerName = latestRelease?.versionName || '';
     const latestVerCode = latestRelease?.versionCode || 0;
 
-    const enrichedCounselors = (counselors || []).map((c: any) => {
+    const enrichedCounselors = (counselors || []).map(({ welcomeInvitation, ...c }: any) => {
       const emailLower = (c.email || '').toLowerCase().trim();
       const userIdStr = c._id ? c._id.toString() : '';
       const fullNameNorm = normalize(`${c.firstName || ''} ${c.lastName || ''}`);
@@ -81,6 +90,8 @@ export async function GET(req: Request) {
 
       return {
         ...c,
+        ...(showWelcomeStatus ? { welcomeEmailPending: welcomeInvitation?.pending === true } : {}),
+        phoneNumber: showPhoneNumbers ? c.phoneNumber : undefined,
         appVersion: installedVersion,
         deviceModel: device?.deviceModel || null,
         androidVersion: device?.androidVersion || null,
@@ -147,7 +158,7 @@ export async function PUT(req: Request) {
     if (body.firstName !== undefined) updateData.firstName = body.firstName;
     if (body.lastName !== undefined) updateData.lastName = body.lastName;
     if (body.email !== undefined) updateData.email = body.email.toLowerCase();
-    if (body.phoneNumber !== undefined) updateData.phoneNumber = body.phoneNumber;
+    if (typeof body.phoneNumber === 'string') updateData.phoneNumber = body.phoneNumber.trim();
 
     if (body.isGuest !== undefined) {
       updateData.isGuest = Boolean(body.isGuest);
@@ -190,6 +201,17 @@ export async function PUT(req: Request) {
     }
 
     const filter = mongoose.Types.ObjectId.isValid(id) ? { _id: id } : { email: id.toLowerCase() };
+
+    // Hierarchy: who this user reports to (manager's user id, or empty for none)
+    if (body.reportsTo !== undefined) {
+      const reportsTo = toManagerIdList(body.reportsTo);
+      const target = await (UserModel as any).findOne(filter).select('_id').lean().exec();
+      if (!target) return NextResponse.json({ message: 'User not found' }, { status: 404 });
+      const error = await validateReportsTo(String(target._id), reportsTo);
+      if (error) return NextResponse.json({ message: error }, { status: 400 });
+      updateData.reportsTo = reportsTo;
+    }
+
     const updated = await (UserModel as any).findOneAndUpdate(filter, { $set: updateData }, { new: true }).select('-passwordHash').exec();
 
     await cacheDel(COUNSELORS_CACHE_KEY).catch(() => {});

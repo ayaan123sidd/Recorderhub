@@ -6,6 +6,7 @@ import { connectToDatabase, withDbRetry } from '@/lib/db';
 import { CallModel } from '@/lib/models';
 import { cacheGet } from '@/lib/cache';
 import { requireSession } from '@/lib/require-session';
+import { buildCallScopeCondition, canViewAllCalls } from '@/lib/access-control';
 import { findAndVerifyS3Object, shouldProxyStorageStream } from '@/lib/recording-complete';
 import { serveS3Audio } from '@/lib/audio-stream';
 
@@ -26,6 +27,23 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
   try {
     let recordingId = decodeURIComponent(params.id || '');
     let s3KeyTarget: string | null = null;
+
+    // Hierarchy: users who can't see every call may only play recordings in their branch
+    if (!canViewAllCalls(auth.user)) {
+      await connectToDatabase();
+      const scopeCondition = await buildCallScopeCondition(auth.user);
+      const escaped = recordingId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const idClauses: any[] = [
+        { idempotencyKey: recordingId },
+        { audioUrl: { $regex: escaped, $options: 'i' } },
+        { s3Key: { $regex: escaped, $options: 'i' } },
+      ];
+      if (/^[0-9a-fA-F]{24}$/.test(recordingId)) idClauses.push({ _id: recordingId });
+      const allowed = await (CallModel as any).exists({ $and: [{ $or: idClauses }, scopeCondition] });
+      if (!allowed) {
+        return NextResponse.json({ message: 'You do not have access to this recording.' }, { status: 403 });
+      }
+    }
 
     const directCacheKey = `s3:audio:${recordingId}`;
     if (!shouldProxyStorageStream()) {

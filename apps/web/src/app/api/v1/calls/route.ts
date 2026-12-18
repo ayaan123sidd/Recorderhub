@@ -19,6 +19,7 @@ import { buildDateMongoFilter } from '@/lib/date-range';
 import { buildCallSearchOrClauses } from '@/lib/call-search';
 import mongoose from 'mongoose';
 import { requireSession, requireAdmin } from '@/lib/require-session';
+import { buildCallScopeCondition, buildPersonCallCondition, readPersonFilter } from '@/lib/access-control';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -64,6 +65,19 @@ export async function GET(req: Request) {
 
     // Filter out non-call text/chat message noise
     andConditions.push({ phoneNumber: { $not: /message|messages|unread|mention|group:/i } });
+
+    // Hierarchy: limit to calls this user may see (own + everyone reporting to them)
+    await connectToDatabase();
+    const scopeCondition = await buildCallScopeCondition(auth.user);
+    if (scopeCondition) andConditions.push(scopeCondition);
+    const personFilter = readPersonFilter(searchParams);
+
+    // Person filter (hierarchy-wise): one person, or that person + everyone below them
+    const personCondition = await buildPersonCallCondition(auth.user, personFilter.personId, personFilter.includeTeam);
+    if (!personCondition.ok) {
+      return NextResponse.json({ message: personCondition.message }, { status: personCondition.status });
+    }
+    if (personCondition.condition) andConditions.push(personCondition.condition);
 
     // Date Range Matching
     const dateFilter = buildDateMongoFilter(dateRange, startDateParam, endDateParam);
@@ -585,7 +599,7 @@ export async function GET(req: Request) {
  * POST /api/v1/calls - Manually add a call log (Super Admin)
  */
 export async function POST(req: Request) {
-  const auth = await requireSession(req);
+  const auth = await requireAdmin(req);
   if (!auth.ok) return auth.response;
   try {
     await connectToDatabase();
@@ -648,7 +662,7 @@ export async function POST(req: Request) {
  * PUT /api/v1/calls - Edit any call log & edit any phone number (Super Admin)
  */
 export async function PUT(req: Request) {
-  const auth = await requireSession(req);
+  const auth = await requireAdmin(req);
   if (!auth.ok) return auth.response;
   try {
     await connectToDatabase();

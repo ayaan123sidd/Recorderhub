@@ -31,35 +31,80 @@ export interface PharmllySearchResult {
   statusCode?: number;
 }
 
-// 1. Resolve Credentials (from process.env or MongoDB SystemSettings)
-export async function getPharmllyCredentials(override?: Partial<PharmllyCredentials>): Promise<PharmllyCredentials> {
-  const envBaseUrl = (process.env.PHARMLLY_BASE_URL || 'https://pharmlly.com').trim().replace(/\/+$/, '');
+export type PharmllyCredentialSource = 'settings' | 'env' | 'none';
+
+const cleanUrl = (v: unknown) => String(v || '').trim().replace(/\/+$/, '');
+
+// Keys saved in Settings, cached briefly so checking many calls does not hit the DB each time
+let savedKeysCache: { at: number; baseUrl: string; accessKey: string; secretKey: string } | null = null;
+const SAVED_KEYS_TTL_MS = 30_000;
+
+/** Call after saving new keys so they apply immediately. */
+export function clearPharmllyCredentialCache() {
+  savedKeysCache = null;
+}
+
+async function getSavedKeys() {
+  if (savedKeysCache && Date.now() - savedKeysCache.at < SAVED_KEYS_TTL_MS) return savedKeysCache;
+  await connectToDatabase();
+  const [dbUrl, dbAccess, dbSecret] = await Promise.all([
+    (SystemSettingModel as any).findOne({ key: 'pharmlly_base_url' }).lean().exec(),
+    (SystemSettingModel as any).findOne({ key: 'pharmlly_api_access_key' }).lean().exec(),
+    (SystemSettingModel as any).findOne({ key: 'pharmlly_api_secret_key' }).lean().exec(),
+  ]);
+  savedKeysCache = {
+    at: Date.now(),
+    baseUrl: cleanUrl(dbUrl?.value),
+    accessKey: String(dbAccess?.value || '').trim(),
+    secretKey: String(dbSecret?.value || '').trim(),
+  };
+  return savedKeysCache;
+}
+
+// 1. Resolve Credentials.
+// Keys saved from the Settings page (MongoDB SystemSettings) win over the server env, so a new key
+// can be applied without editing env files or restarting. The access and secret key are always
+// taken as a pair from the same place, so a new access key is never mixed with an old secret key.
+export async function getPharmllyCredentials(
+  override?: Partial<PharmllyCredentials>
+): Promise<PharmllyCredentials & { source: PharmllyCredentialSource }> {
+  const envBaseUrl = cleanUrl(process.env.PHARMLLY_BASE_URL);
   const envAccessKey = (process.env.PHARMLLY_API_ACCESS_KEY || process.env.PHARMLLY_ACCESS_KEY || '').trim();
   const envSecretKey = (process.env.PHARMLLY_API_SECRET_KEY || process.env.PHARMLLY_SECRET_KEY || process.env.PHARMLLY_API_KEY || '').trim();
 
-  let baseUrl = override?.baseUrl || envBaseUrl;
-  let accessKey = override?.accessKey || envAccessKey;
-  let secretKey = override?.secretKey || envSecretKey;
-
-  // Fallback to MongoDB systemsettings if not set in environment
-  if (!accessKey || !secretKey) {
-    try {
-      await connectToDatabase();
-      const [dbUrl, dbAccess, dbSecret] = await Promise.all([
-        (SystemSettingModel as any).findOne({ key: 'pharmlly_base_url' }).lean().exec(),
-        (SystemSettingModel as any).findOne({ key: 'pharmlly_api_access_key' }).lean().exec(),
-        (SystemSettingModel as any).findOne({ key: 'pharmlly_api_secret_key' }).lean().exec(),
-      ]);
-
-      if (!override?.baseUrl && dbUrl?.value) baseUrl = String(dbUrl.value).trim().replace(/\/+$/, '');
-      if (!accessKey && dbAccess?.value) accessKey = String(dbAccess.value).trim();
-      if (!secretKey && dbSecret?.value) secretKey = String(dbSecret.value).trim();
-    } catch (err) {
-      // Ignore DB lookup errors and proceed with available env credentials
-    }
+  let dbBaseUrl = '';
+  let dbAccessKey = '';
+  let dbSecretKey = '';
+  try {
+    const saved = await getSavedKeys();
+    dbBaseUrl = saved.baseUrl;
+    dbAccessKey = saved.accessKey;
+    dbSecretKey = saved.secretKey;
+  } catch (err) {
+    // Ignore DB lookup errors and proceed with env credentials
   }
 
-  return { baseUrl, accessKey, secretKey };
+  let source: PharmllyCredentialSource = 'none';
+  let accessKey = '';
+  let secretKey = '';
+  if (dbAccessKey && dbSecretKey) {
+    source = 'settings';
+    accessKey = dbAccessKey;
+    secretKey = dbSecretKey;
+  } else if (envAccessKey && envSecretKey) {
+    source = 'env';
+    accessKey = envAccessKey;
+    secretKey = envSecretKey;
+  }
+
+  // A test with new keys passes both of them; never mix one new key with one stored key
+  if (override?.accessKey && override?.secretKey) {
+    accessKey = override.accessKey.trim();
+    secretKey = override.secretKey.trim();
+  }
+
+  const baseUrl = cleanUrl(override?.baseUrl) || dbBaseUrl || envBaseUrl || 'https://pharmlly.com';
+  return { baseUrl, accessKey, secretKey, source };
 }
 
 // 2. Clean and format phone candidates for search

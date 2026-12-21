@@ -9,6 +9,13 @@ export async function POST(req: Request) {
   if (!auth.ok) return auth.response;
   try {
     const body = await req.json().catch(() => ({}));
+    // Testing a new key needs both keys; otherwise a new key would be paired with the old one
+    if (Boolean(body.accessKey) !== Boolean(body.secretKey)) {
+      return NextResponse.json({
+        ok: false,
+        message: 'To test new keys, enter both the Access Key and the Secret Key.',
+      });
+    }
     const result = await testPharmllyConnection({
       baseUrl: body.baseUrl,
       accessKey: body.accessKey,

@@ -19,6 +19,9 @@ export default function SettingsPage() {
   const [crmSecretKey, setCrmSecretKey] = useState('');
   const [crmTesting, setCrmTesting] = useState(false);
   const [crmTestResult, setCrmTestResult] = useState<{ ok: boolean; message: string; totalLeads?: number } | null>(null);
+  const [crmSaving, setCrmSaving] = useState(false);
+  // Where the keys in use come from: 'settings' (saved on this page), 'env' (server env file) or 'none'
+  const [crmSource, setCrmSource] = useState<'settings' | 'env' | 'none' | ''>('');
   const [isSyncingWeek, setIsSyncingWeek] = useState(false);
   const [syncWeekResult, setSyncWeekResult] = useState<{ success: boolean; message: string } | null>(null);
 
@@ -54,6 +57,17 @@ export default function SettingsPage() {
     }
   };
 
+  const loadCrmSettings = () =>
+    fetch('/api/v1/settings/crm')
+      .then((res) => res.json())
+      .then((data) => {
+        if (data?.baseUrl) setCrmUrl(data.baseUrl);
+        setCrmAccessKey(data?.accessKey || '');
+        setCrmSecretKey(data?.hasSecretKey ? '••••••••••••••••' : '');
+        if (data?.source) setCrmSource(data.source);
+      })
+      .catch(() => {});
+
   useEffect(() => {
     fetch('/api/v1/settings/retention')
       .then((res) => res.json())
@@ -64,15 +78,59 @@ export default function SettingsPage() {
       })
       .catch(() => {});
 
-    fetch('/api/v1/settings/crm')
-      .then((res) => res.json())
-      .then((data) => {
-        if (data?.baseUrl) setCrmUrl(data.baseUrl);
-        if (data?.accessKey) setCrmAccessKey(data.accessKey);
-        if (data?.hasSecretKey) setCrmSecretKey('••••••••••••••••');
-      })
-      .catch(() => {});
+    loadCrmSettings();
   }, []);
+
+  const handleSavePharmlly = async () => {
+    setCrmSaving(true);
+    setCrmTestResult(null);
+    try {
+      const res = await fetch('/api/v1/settings/crm', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ baseUrl: crmUrl, accessKey: crmAccessKey, secretKey: crmSecretKey }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data?.success) {
+        setCrmTestResult({ ok: true, message: data.message || 'Pharmlly keys saved.' });
+        await loadCrmSettings();
+        import('@/lib/activity-tracker').then(({ trackClientActivity }) => {
+          trackClientActivity({
+            action: 'UPDATE_SETTINGS',
+            actionCategory: 'SETTINGS',
+            description: 'Updated Pharmlly CRM API keys',
+            path: '/settings',
+          });
+        }).catch(() => {});
+      } else {
+        setCrmTestResult({ ok: false, message: data?.error || 'Could not save Pharmlly keys.' });
+      }
+    } catch (err: any) {
+      setCrmTestResult({ ok: false, message: err.message || 'Network error reaching server' });
+    } finally {
+      setCrmSaving(false);
+    }
+  };
+
+  const handleUseEnvKeys = async () => {
+    if (!window.confirm('Remove the keys saved here and use the keys from the server env file?')) return;
+    setCrmSaving(true);
+    setCrmTestResult(null);
+    try {
+      const res = await fetch('/api/v1/settings/crm', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ clearSavedKeys: true }),
+      });
+      const data = await res.json().catch(() => ({}));
+      setCrmTestResult({ ok: Boolean(res.ok && data?.success), message: data?.message || data?.error || 'Done.' });
+      await loadCrmSettings();
+    } catch (err: any) {
+      setCrmTestResult({ ok: false, message: err.message || 'Network error reaching server' });
+    } finally {
+      setCrmSaving(false);
+    }
+  };
 
   const handleTestPharmlly = async () => {
     setCrmTesting(true);
@@ -221,6 +279,19 @@ export default function SettingsPage() {
             </div>
 
             <div className="space-y-4 text-xs">
+              {crmSource && (
+                <p className="text-ink-muted">
+                  Keys in use:{' '}
+                  <span className="font-semibold text-ink">
+                    {crmSource === 'settings' ? 'saved on this page' : crmSource === 'env' ? 'server env file' : 'none configured'}
+                  </span>
+                  {crmSource === 'settings' && (
+                    <button type="button" onClick={handleUseEnvKeys} disabled={crmSaving} className="ml-2 underline hover:text-ink">
+                      Use server env keys instead
+                    </button>
+                  )}
+                </p>
+              )}
               <div>
                 <label className="block font-medium text-ink-muted mb-1.5">Pharmlly Base API URL</label>
                 <AppInput
@@ -264,6 +335,17 @@ export default function SettingsPage() {
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${crmTesting ? 'animate-spin text-accent' : 'text-ink-muted'}`} />
                   <span>{crmTesting ? 'Testing connection...' : 'Test Pharmlly API'}</span>
+                </AppButton>
+
+                <AppButton
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  onClick={handleSavePharmlly}
+                  disabled={crmSaving || crmAccessKey.includes('••••') || crmSecretKey.includes('••••') || !crmAccessKey || !crmSecretKey}
+                  title="Tests the new Access Key and Secret Key, and saves them only if Pharmlly accepts them"
+                >
+                  <span>{crmSaving ? 'Saving...' : 'Test & Save Keys'}</span>
                 </AppButton>
 
                 <AppButton

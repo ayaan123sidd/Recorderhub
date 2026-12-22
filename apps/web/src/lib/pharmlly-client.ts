@@ -218,6 +218,9 @@ export async function searchLeadByPhone(rawPhone: string, credentialsOverride?: 
     };
   }
 
+  // A lookup that errored must not be reported as "not a lead": callers cache that answer for days.
+  let lookupError: string | undefined;
+
   // Test the primary normalized candidate (e.g. +919876543210)
   for (const candidate of candidates.slice(0, 2)) {
     try {
@@ -241,6 +244,7 @@ export async function searchLeadByPhone(rawPhone: string, credentialsOverride?: 
             error: 'Authentication failed: Invalid Pharmlly x-api-access-key or x-api-secret-key'
           };
         }
+        lookupError = `Pharmlly API returned HTTP ${res.status}`;
         continue;
       }
 
@@ -290,7 +294,16 @@ export async function searchLeadByPhone(rawPhone: string, credentialsOverride?: 
       }
     } catch (err: any) {
       console.warn(`Pharmlly lookup error for ${candidate}:`, err.message);
+      lookupError = `Pharmlly lookup failed: ${err.message || 'network error'}`;
     }
+  }
+
+  if (lookupError) {
+    return {
+      success: false,
+      found: false,
+      error: lookupError,
+    };
   }
 
   // Not found in Pharmlly leads

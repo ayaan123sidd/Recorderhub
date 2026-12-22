@@ -17,6 +17,8 @@ export interface VerificationResult {
   leadStage?: string;
   leadSource?: string;
   fromCache?: boolean;
+  /** Pharmlly could not be reached or errored: the number's CRM status is unknown, not "not a lead". */
+  lookupFailed?: boolean;
 }
 
 export function getCanonicalPhoneKey(rawPhone: string): string {
@@ -105,6 +107,7 @@ export async function verifyPhoneNumberWithCache(rawPhone: string): Promise<Veri
     leadStage: lead?.stage,
     leadSource: lead?.source,
     fromCache: false,
+    lookupFailed: !apiResult.success,
   };
 }
 
@@ -117,6 +120,7 @@ export async function syncPastWeekCalls(): Promise<{
   uniqueNumbersChecked: number;
   verifiedLeadsCalls: number;
   unverifiedCalls: number;
+  failedLookups?: number;
   message: string;
   error?: string;
 }> {
@@ -160,6 +164,7 @@ export async function syncPastWeekCalls(): Promise<{
 
     let verifiedLeadsCalls = 0;
     let unverifiedCalls = 0;
+    let failedLookups = 0;
 
     if (nonPhoneCallIds.length > 0) {
       const noPhoneRes = await (CallModel as any).updateMany(
@@ -189,6 +194,11 @@ export async function syncPastWeekCalls(): Promise<{
       await Promise.all(
         batch.map(async (phone) => {
           const res = await verifyPhoneNumberWithCache(phone);
+          if (res.lookupFailed) {
+            // Leave these calls as they are so a later run can verify them
+            failedLookups++;
+            return;
+          }
 
           // Update all calls in the 1-week window matching this phone number
           const updateData: any = {
@@ -233,7 +243,9 @@ export async function syncPastWeekCalls(): Promise<{
       uniqueNumbersChecked: uniquePhones.length,
       verifiedLeadsCalls,
       unverifiedCalls,
-      message: `Successfully verified past 7 days of calls with Pharmlly! ${verifiedLeadsCalls} calls matched real CRM leads, and ${unverifiedCalls} calls identified as non-CRM contacts.`,
+      failedLookups,
+      message: `Successfully verified past 7 days of calls with Pharmlly! ${verifiedLeadsCalls} calls matched real CRM leads, and ${unverifiedCalls} calls identified as non-CRM contacts.` +
+        (failedLookups > 0 ? ` ${failedLookups} numbers could not be checked because Pharmlly did not respond; run verification again later.` : ''),
     };
   } catch (err: any) {
     console.error('Error syncing past week calls with Pharmlly:', err);

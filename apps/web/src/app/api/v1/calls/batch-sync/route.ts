@@ -439,7 +439,7 @@ export async function POST(req: Request) {
         try {
           for (const phone of crmCandidatePhones) {
             const leadInfo = await verifyPhoneNumberWithCache(phone);
-            if (leadInfo) {
+            if (leadInfo && !leadInfo.lookupFailed) {
               const updateData: any = {
                 isCrmLead: leadInfo.isCrmLead,
                 crmVerifiedAt: new Date(),

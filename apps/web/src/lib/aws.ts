@@ -96,9 +96,17 @@ function ensureLocalMinioReadyOnce(client: S3Client, bucket: string) {
   })();
 }
 
+/**
+ * Credentials:
+ * - If AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY are set (local dev, MinIO), use them.
+ * - Otherwise fall back to the SDK default provider chain, which on EC2 resolves the
+ *   attached IAM instance role via IMDS (temporary, auto-rotated credentials).
+ * A custom S3_ENDPOINT (MinIO) has no instance role, so static keys stay mandatory there.
+ */
 export function getS3Client() {
   const config = getAwsConfig();
-  if (!config.accessKeyId || !config.secretAccessKey) return null;
+  const hasStaticKeys = Boolean(config.accessKeyId && config.secretAccessKey);
+  if (!hasStaticKeys && config.endpoint) return null;
 
   const client = new S3Client({
     region: config.region,
@@ -111,10 +119,14 @@ export function getS3Client() {
           forcePathStyle: true,
         }
       : {}),
-    credentials: {
-      accessKeyId: config.accessKeyId,
-      secretAccessKey: config.secretAccessKey,
-    },
+    ...(hasStaticKeys
+      ? {
+          credentials: {
+            accessKeyId: config.accessKeyId,
+            secretAccessKey: config.secretAccessKey,
+          },
+        }
+      : {}),
   });
 
   if (config.endpoint) {

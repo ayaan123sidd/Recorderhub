@@ -24,14 +24,16 @@ export class RecordingsService {
     const endpoint = (process.env.S3_ENDPOINT || '').trim();
     this.s3Bucket = process.env.S3_BUCKET_NAME || 'recorderhub';
 
-    if (accessKeyId && secretAccessKey) {
+    // Static keys when provided (local/MinIO); otherwise the SDK default chain,
+    // which resolves the EC2 instance role. MinIO endpoints still require keys.
+    const hasStaticKeys = Boolean(accessKeyId && secretAccessKey);
+    if (hasStaticKeys || !endpoint) {
       this.s3Client = new S3Client({
         region,
         ...(endpoint ? { endpoint, forcePathStyle: true } : {}),
-        credentials: {
-          accessKeyId,
-          secretAccessKey,
-        },
+        ...(hasStaticKeys
+          ? { credentials: { accessKeyId: accessKeyId as string, secretAccessKey: secretAccessKey as string } }
+          : {}),
       });
     }
   }

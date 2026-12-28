@@ -26,6 +26,8 @@ export default function SettingsPage() {
   const [syncWeekResult, setSyncWeekResult] = useState<{ success: boolean; message: string } | null>(null);
 
   const [retentionDays, setRetentionDays] = useState(365);
+  // Days that Call Insights are kept, or null while that feature is off
+  const [insightDays, setInsightDays] = useState<number | null>(null);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
@@ -76,6 +78,11 @@ export default function SettingsPage() {
           setRetentionDays(Number(data.retentionDays));
         }
       })
+      .catch(() => {});
+
+    fetch('/api/v1/ai-summary/config', { cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => data?.enabled && setInsightDays(data.retentionDays))
       .catch(() => {});
 
     loadCrmSettings();
@@ -481,12 +488,12 @@ export default function SettingsPage() {
                 <label className="block font-medium text-ink-muted mb-1.5">Transcript &amp; AI Analysis Retention</label>
                 <AppInput
                   type="text"
-                  value="365 Days (Automated TTL)"
+                  value={`${insightDays ?? 365} Days (Automated TTL)`}
                   disabled
                   className="font-mono bg-surface-muted text-ink-muted"
                 />
                 <p className="text-xs text-ink-muted mt-1.5 leading-relaxed">
-                  MongoDB TTL index automatically purges raw transcripts after 365 days.
+                  MongoDB TTL index automatically purges raw transcripts after {insightDays ?? 365} days.
                 </p>
               </div>
             </div>

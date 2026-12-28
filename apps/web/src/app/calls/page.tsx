@@ -45,8 +45,10 @@ import {
   Pencil,
   Trash2,
   CheckCircle2,
-  PhoneMissed
+  PhoneMissed,
+  Sparkles
 } from 'lucide-react';
+import { AiSummaryModal } from '@/components/AiSummaryModal';
 import { useAudioPlayer } from '@/contexts/AudioPlayerContext';
 import { CALL_DATE_RANGE_OPTIONS, formatDateRangeSpan } from '@/lib/date-range';
 
@@ -504,6 +506,31 @@ function SalestrailCallsInner() {
   const [reviewNotes, setReviewNotes] = useState<string>('');
   const [reviewBookmark, setReviewBookmark] = useState<boolean>(false);
   const [savingReview, setSavingReview] = useState(false);
+
+  // Call Insights (POC): the button is shown only when the server has the feature switched on
+  const [aiSummaryEnabled, setAiSummaryEnabled] = useState(false);
+  const [aiSummaryCall, setAiSummaryCall] = useState<any | null>(null);
+  const [savedInsights, setSavedInsights] = useState<Record<string, string | null>>({});
+  useEffect(() => {
+    fetch('/api/v1/ai-summary/config', { cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((config) => setAiSummaryEnabled(Boolean(config?.enabled)))
+      .catch(() => {});
+  }, []);
+  // Marks the calls on this page that already have saved insights; checked again when the window closes
+  useEffect(() => {
+    if (!aiSummaryEnabled || aiSummaryCall) return;
+    const ids = callsList.filter((c) => c._id && c.recordingStatus === 'COMPLETED').map((c) => c._id);
+    if (ids.length === 0) return;
+    let current = true;
+    fetch(`/api/v1/ai-summary/saved?ids=${ids.join(',')}`, { cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((body) => current && body && setSavedInsights(body.saved || {}))
+      .catch(() => {});
+    return () => {
+      current = false;
+    };
+  }, [aiSummaryEnabled, aiSummaryCall, callsList]);
 
   const openReviewModal = (call: any) => {
     setReviewingCall(call);
@@ -1998,6 +2025,31 @@ function SalestrailCallsInner() {
                         {/* Audio Recording */}
                         <td className={`p-4 text-center whitespace-nowrap ${isSuperAdmin ? '' : 'pr-6'}`}>
                           <AudioCell call={call} idx={idx} canListen={canUserAccessCall(call).canListen} />
+                          {aiSummaryEnabled && call._id && call.recordingStatus === 'COMPLETED' && !call.isPrivate && (
+                            <div className="mt-1.5 flex items-center justify-center space-x-1.5">
+                              <button
+                                type="button"
+                                onClick={() => setAiSummaryCall(call)}
+                                className="inline-flex items-center px-2 py-0.5 rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-medium border border-slate-200 transition-colors cursor-pointer"
+                              >
+                                <Sparkles className="w-3 h-3 mr-1" />
+                                Call Insights
+                              </button>
+                              {call._id in savedInsights && (
+                                <button
+                                  type="button"
+                                  onClick={() => setAiSummaryCall(call)}
+                                  title={`View saved insights. No AI tokens used.${
+                                    savedInsights[call._id] ? ` Saved until ${new Date(savedInsights[call._id]!).toLocaleDateString()}.` : ''
+                                  }`}
+                                  className="inline-flex items-center px-2 py-0.5 rounded-md bg-emerald-50 hover:bg-emerald-100 text-emerald-700 text-[11px] font-medium border border-emerald-200 transition-colors cursor-pointer"
+                                >
+                                  <Bookmark className="w-3 h-3 mr-1" />
+                                  View Saved
+                                </button>
+                              )}
+                            </div>
+                          )}
                         </td>
 
                         {/* Super Admin Actions */}
@@ -2119,6 +2171,14 @@ function SalestrailCallsInner() {
             </div>
           </div>
         </div>
+
+        {aiSummaryCall && (
+          <AiSummaryModal
+            call={aiSummaryCall}
+            subtitle={`${resolveCounselorName(aiSummaryCall)} • ${aiSummaryCall.phoneNumber || ''}`}
+            onClose={() => setAiSummaryCall(null)}
+          />
+        )}
 
         {/* Call Quality Coaching & Review Modal */}
         {reviewingCall && (

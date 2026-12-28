@@ -44,3 +44,6 @@ apps/android/local.properties
 apps/android/keystore.properties
 *.jks
 *.keystore
+
+# Local recordings used for testing (customer audio, never commit)
+apps/web/uploads/

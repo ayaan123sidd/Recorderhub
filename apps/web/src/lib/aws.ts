@@ -129,6 +129,19 @@ export function getS3Client() {
       : {}),
   });
 
+  // Local testing against real storage: S3_READ_ONLY=true refuses every upload, delete and settings change.
+  if ((process.env.S3_READ_ONLY || '').trim().toLowerCase() === 'true') {
+    client.middlewareStack.add(
+      (next, context: any) => async (args) => {
+        if (!/^(Get|Head|List)/.test(String(context.commandName || ''))) {
+          throw new Error('Storage is read-only in this environment (S3_READ_ONLY=true).');
+        }
+        return next(args);
+      },
+      { step: 'initialize', name: 'recordhubReadOnlyGuard' },
+    );
+  }
+
   if (config.endpoint) {
     ensureLocalMinioReadyOnce(client, config.bucket);
   }

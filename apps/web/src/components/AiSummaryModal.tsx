@@ -12,8 +12,7 @@ const POLL_MS = 3000;
 const STAGE_LABELS: Record<string, string> = {
   DOWNLOADING: 'Reading the recording...',
   TRANSCRIBING: 'Transcribing the call...',
-  SUMMARIZING: 'Writing the summary...',
-  COACHING: 'Reviewing the counselor and checking facts...',
+  SUMMARIZING: 'Finding what held the lead back and reviewing the counselor...',
 };
 
 export function AiSummaryModal({ call, subtitle, onClose }: { call: any; subtitle: string; onClose: () => void }) {
@@ -84,7 +83,7 @@ export function AiSummaryModal({ call, subtitle, onClose }: { call: any; subtitl
 
   const copy = async () => {
     try {
-      await navigator.clipboard.writeText(summaryAsText(summary, subtitle));
+      await navigator.clipboard.writeText(summaryAsText(summary, result.coaching, subtitle));
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
     } catch {
@@ -158,7 +157,7 @@ export function AiSummaryModal({ call, subtitle, onClose }: { call: any; subtitl
           {data && !summary && !processing && (
             <p className="py-6 text-center text-sm text-ink-muted">
               {data.canGenerate
-                ? 'Get the result, next step, customer concerns, counselor performance and a fact check of this call.'
+                ? 'See why this lead did or did not convert, where the counselor can improve and what to do next.'
                 : 'No insights have been created for this call yet.'}
             </p>
           )}
@@ -184,9 +183,7 @@ export function AiSummaryModal({ call, subtitle, onClose }: { call: any; subtitl
                         ? 'The counselor review is being prepared.'
                         : result.coachingSkipped
                           ? 'This call is too short to review the counselor.'
-                          : result.coachingError
-                            ? `The counselor review could not be created. ${result.coachingError}`
-                            : 'These insights were made with an older version. Regenerate them to add the counselor review.'
+                          : 'These insights were made with an older version. Regenerate them to add the counselor review.'
                     }
                     call={call}
                     durationSeconds={transcript?.durationSeconds || call.durationSeconds || 0}
@@ -232,11 +229,7 @@ export function AiSummaryModal({ call, subtitle, onClose }: { call: any; subtitl
               <input type="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} className="w-4 h-4 mt-0.5 shrink-0 accent-teal-700" />
               <span className="text-xs text-ink-muted">
                 I confirm we have consent to send this recording to an external AI service (Groq).
-                {result?.reviewPending
-                  ? ' The summary is kept; only the counselor review is made again.'
-                  : summary
-                    ? ' Regenerating uses AI tokens again; viewing does not.'
-                    : ''}
+                {summary ? ' Regenerating uses AI tokens again; viewing does not.' : ''}
               </span>
             </label>
             <AppButton variant="primary" size="sm" className="shrink-0" onClick={generate} disabled={!consent || starting}>
@@ -247,7 +240,7 @@ export function AiSummaryModal({ call, subtitle, onClose }: { call: any; subtitl
               ) : (
                 <Sparkles className="w-3.5 h-3.5" />
               )}
-              {result?.reviewPending ? 'Retry counselor review' : summary ? 'Regenerate' : 'Generate Insights'}
+              {summary ? 'Regenerate' : 'Generate Insights'}
             </AppButton>
           </div>
         )}

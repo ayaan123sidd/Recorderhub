@@ -121,7 +121,8 @@ export function createGroqProvider(): AiProvider {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             model,
-            temperature: 0.1,
+            temperature: 0,
+            seed: 1, // the same call should get the same answer when it is made again
             max_completion_tokens: request.maxTokens,
             ...(model.startsWith('openai/gpt-oss') ? { reasoning_effort: request.effort || 'low' } : {}),
             messages: [

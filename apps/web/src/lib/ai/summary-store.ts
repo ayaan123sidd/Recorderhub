@@ -16,9 +16,6 @@ const AiCallSummarySchema = new Schema(
     summary: { type: Schema.Types.Mixed },
     coaching: { type: Schema.Types.Mixed }, // review of the counsellor, see CallCoaching
     coachingSkipped: { type: Boolean }, // the call was too short to review
-    reviewSource: { type: Schema.Types.Mixed }, // { label, content } the review is based on, kept until it succeeds
-    coachingError: { type: String, default: '' },
-    coachingModel: { type: String },
     counselorEmail: { type: String },
     provider: { type: String },
     transcribeModel: { type: String },

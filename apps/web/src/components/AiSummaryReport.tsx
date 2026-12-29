@@ -1,8 +1,8 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import { AlertTriangle, ArrowRight, Lightbulb, Pause, Play } from 'lucide-react';
-import { CounselorReview } from '@/components/CounselorReview';
+import { ArrowRight, ChevronDown, Lightbulb, Pause, Play } from 'lucide-react';
+import { CourseFacts, MissedChances, ScoreBreakdown, trainingAreas, VERDICT_TONES } from '@/components/CounselorReview';
 import { StatusBadge, type BadgeTone } from '@/components/ui/StatusBadge';
 import { useAudioPlayer } from '@/contexts/AudioPlayerContext';
 import { cn } from '@/lib/utils';
@@ -72,19 +72,58 @@ export function usePlayFrom(call: any) {
   };
 }
 
+const OWNER_LABELS: Record<string, string> = {
+  Counselor: 'Counselor could have changed this',
+  Customer: "Customer's own situation",
+  Both: 'Counselor and customer both played a part',
+};
+
 /** Short plain-text version for pasting into WhatsApp, email or the CRM. */
-export function summaryAsText(s: any, subtitle: string): string {
+export function summaryAsText(s: any, coaching: any, subtitle: string): string {
   const lines = [
-    `Call summary: ${subtitle}`,
+    `Call insights: ${subtitle}`,
     has(s.headline) ? s.headline : s.callOverview,
     `Interest: ${s.customerInterestLevel}${s.callResult ? ` | Result: ${s.callResult}` : ''}`,
+    s.lead && `What held the lead back: ${s.lead.reason}. ${s.lead.detail}`,
+    ...(coaching?.misses || []).map((m: any, i: number) => `Improve ${i + 1}: ${m.title}. ${m.happened}${m.sayInstead ? ` Try: "${m.sayInstead}"` : ''}`),
+    coaching && coaching.score !== null && `Counselor score: ${coaching.score}/100 (${coaching.verdict})`,
     has(s.nextAction)
       ? `Next step: ${s.nextAction}${has(s.nextActionOwner) ? ` (${s.nextActionOwner}${has(s.nextActionWhen) ? `, ${s.nextActionWhen}` : ''})` : ''}`
-      : 'Next step: none agreed on the call',
-    ...(s.concerns || []).map((c: any) => `Concern (${c.status}): ${c.concern}`),
+      : `Next step: none agreed on the call${has(s.suggestedNextStep) ? `. Suggested: ${s.suggestedNextStep}` : ''}`,
     'Created by AI. Please check the recording.',
   ];
   return lines.filter(Boolean).join('\n');
+}
+
+/** A line from the call that plays from that moment. */
+export function Quote({ quote, time, onPlay }: { quote: string; time: number; onPlay: (seconds: number) => void }) {
+  return (
+    <button
+      type="button"
+      onClick={() => onPlay(time)}
+      aria-label={`Play from ${formatTime(time)}`}
+      className="mt-1 flex items-start gap-1.5 text-left text-xs text-ink-muted hover:text-accent cursor-pointer rounded-control focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+    >
+      <Play className="w-3 h-3 mt-0.5 shrink-0" />
+      <span>
+        <span className="tabular-nums">{formatTime(time)}</span> &ldquo;{quote}&rdquo;
+      </span>
+    </button>
+  );
+}
+
+/** Supporting detail, closed until it is needed. The note says what is inside, so it often need not be opened. */
+export function Fold({ title, note, open, children }: { title: string; note?: React.ReactNode; open?: boolean; children: React.ReactNode }) {
+  return (
+    <details open={open} className="group border-b border-line last:border-b-0">
+      <summary className="flex items-center gap-3 px-4 py-3 cursor-pointer select-none list-none [&::-webkit-details-marker]:hidden hover:bg-surface-muted focus:outline-none focus-visible:bg-surface-muted">
+        <span className="text-sm font-semibold text-ink shrink-0">{title}</span>
+        <span className="flex-1 text-right text-xs text-ink-muted">{note}</span>
+        <ChevronDown className="w-4 h-4 text-ink-muted shrink-0 transition-transform group-open:rotate-180" />
+      </summary>
+      <div className="px-4 pb-4 pt-1">{children}</div>
+    </details>
+  );
 }
 
 export function Section({ title, aside, children }: { title: string; aside?: React.ReactNode; children: React.ReactNode }) {
@@ -126,11 +165,11 @@ export function SummaryReport({ summary: s, coaching, trend, coachingNote, call,
   const resolved = concerns.filter((c) => c.status === 'Resolved').length;
   const interest = INTEREST[s.customerInterestLevel];
   const agreed = has(s.nextAction);
-  const wrongFacts = (coaching?.factChecks || []).filter((f: any) => f.status === 'Wrong').length;
-  const attention: string[] = [
-    ...(wrongFacts ? [`${wrongFacts} counselor ${wrongFacts === 1 ? 'statement' : 'statements'} about a country, qualification or exam looked wrong. See below.`] : []),
-    ...(s.attentionPoints || []),
-  ];
+  const lead = s.lead;
+  const areas = coaching ? trainingAreas(coaching) : [];
+  const facts: any[] = coaching?.factChecks || [];
+  const wrongFacts = facts.filter((f) => f.status === 'Wrong').length;
+  const correctFacts = facts.filter((f) => f.status === 'Correct').length;
   const at = (seconds: number) => `${Math.min(100, Math.max(0, (seconds / Math.max(durationSeconds, 1)) * 100))}%`;
 
   const details = (
@@ -170,7 +209,7 @@ export function SummaryReport({ summary: s, coaching, trend, coachingNote, call,
   }
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-6">
       <div>
         <StatusBadge tone={RESULT_TONES[s.callResult] || 'neutral'}>{s.callResult}</StatusBadge>
         <p className="text-lg font-semibold text-ink leading-snug mt-2">{has(s.headline) ? s.headline : s.callOverview}</p>
@@ -187,16 +226,41 @@ export function SummaryReport({ summary: s, coaching, trend, coachingNote, call,
         <Tile label="Next step" value={agreed ? 'Agreed' : 'Not agreed'}>
           {agreed && has(s.nextActionWhen) && <p className="text-xs text-ink-muted mt-1">{s.nextActionWhen}</p>}
         </Tile>
-        <Tile label="Concerns resolved" value={concerns.length ? `${resolved} of ${concerns.length}` : 'None raised'} />
+        {lead ? (
+          <Tile label="Held back by" value={lead.reason} />
+        ) : (
+          <Tile label="Concerns resolved" value={concerns.length ? `${resolved} of ${concerns.length}` : 'None raised'} />
+        )}
         <Tile label="Counselor score" value={coaching && coaching.score !== null ? `${coaching.score} / 100` : 'Not scored'}>
-          {coaching && <p className="text-xs text-ink-muted mt-1">{coaching.verdict}</p>}
+          {coaching && coaching.score !== null && <p className="text-xs text-ink-muted mt-1">{coaching.verdict}</p>}
         </Tile>
       </div>
+
+      {lead && (
+        <Section title="What held this lead back">
+          <div className="border border-line rounded-card p-4">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <p className="text-base font-semibold text-ink">{lead.reason}</p>
+              {OWNER_LABELS[lead.owner] && <span className="text-xs text-ink-muted">{OWNER_LABELS[lead.owner]}</span>}
+            </div>
+            <p className="text-sm text-ink leading-relaxed mt-1">{lead.detail}</p>
+            {lead.time !== null && <Quote quote={lead.quote} time={lead.time} onPlay={audio.playFrom} />}
+          </div>
+        </Section>
+      )}
+
+      {coaching ? (
+        <MissedChances coaching={coaching} areas={areas} onPlay={audio.playFrom} />
+      ) : (
+        <Section title="Where the counselor can improve">
+          <p className="text-sm text-ink-muted">{coachingNote}</p>
+        </Section>
+      )}
 
       <div className="rounded-card border border-accent-border bg-accent-soft p-4">
         <p className="flex items-center gap-1.5 text-xs font-semibold text-accent">
           {agreed ? <ArrowRight className="w-3.5 h-3.5" /> : <Lightbulb className="w-3.5 h-3.5" />}
-          {agreed ? 'Next step agreed on the call' : 'Suggested next step (AI idea, not agreed on the call)'}
+          {agreed ? 'What to do next: agreed on the call' : 'What to do next: AI suggestion, nothing was agreed on the call'}
         </p>
         <p className="text-sm font-medium text-ink mt-1 leading-relaxed">{agreed ? s.nextAction : s.suggestedNextStep}</p>
         {agreed && (has(s.nextActionOwner) || has(s.nextActionWhen)) && (
@@ -206,21 +270,42 @@ export function SummaryReport({ summary: s, coaching, trend, coachingNote, call,
         )}
       </div>
 
-      {attention.length > 0 && (
-        <div className="rounded-card border border-status-warningBorder bg-status-warningBg p-4">
-          <p className="flex items-center gap-1.5 text-xs font-semibold text-status-warningText">
-            <AlertTriangle className="w-3.5 h-3.5" /> Needs attention
-          </p>
-          <ul className="mt-1.5 space-y-1 text-sm text-ink list-disc pl-4">
-            {attention.map((point: string, i: number) => (
-              <li key={i}>{point}</li>
+      <div className="border border-line rounded-card overflow-hidden">
+        {coaching && (
+          <Fold
+            title="Score breakdown"
+            note={coaching.score === null ? 'Not scored' : <StatusBadge tone={VERDICT_TONES[coaching.verdict] || 'neutral'}>{`${coaching.score} / 100, ${coaching.verdict}`}</StatusBadge>}
+          >
+            <ScoreBreakdown coaching={coaching} trend={trend} onPlay={audio.playFrom} />
+          </Fold>
+        )}
+        {facts.length > 0 && (
+          <Fold
+            title="Course information"
+            open={wrongFacts > 0}
+            note={wrongFacts ? <StatusBadge tone="error">{`${wrongFacts} looked wrong`}</StatusBadge> : [correctFacts && `${correctFacts} correct`, facts.length > correctFacts && `${facts.length - correctFacts} not confirmed`].filter(Boolean).join(', ')}
+          >
+            <CourseFacts coaching={coaching} onPlay={audio.playFrom} />
+          </Fold>
+        )}
+        {concerns.length > 0 && (
+          <Fold title="Customer concerns" note={`${resolved} of ${concerns.length} resolved`}>
+          <ul className="divide-y divide-line border border-line rounded-card">
+            {concerns.map((c, i) => (
+              <li key={i} className="flex items-start justify-between gap-3 px-3 py-2.5">
+                <div className="min-w-0">
+                  <p className="text-sm font-medium text-ink">{c.concern}</p>
+                  {has(c.agentReply) && <p className="text-xs text-ink-muted mt-0.5">Counselor: {c.agentReply}</p>}
+                  {typeof c.time === 'number' && <Quote quote={c.quote} time={c.time} onPlay={audio.playFrom} />}
+                </div>
+                <StatusBadge tone={CONCERN_TONES[c.status]}>{c.status}</StatusBadge>
+              </li>
             ))}
           </ul>
-        </div>
-      )}
-
-      {moments.length > 0 && (
-        <Section title="Key moments" aside="Select one to hear it">
+          </Fold>
+        )}
+        {moments.length > 0 && (
+          <Fold title="Listen to key moments" note={`${moments.length} ${moments.length === 1 ? 'moment' : 'moments'}`}>
           <div className="flex items-center gap-3 mb-3">
             <button
               type="button"
@@ -266,44 +351,16 @@ export function SummaryReport({ summary: s, coaching, trend, coachingNote, call,
                   </span>
                   <span className="text-right shrink-0">
                     <span className="block text-xs text-ink tabular-nums">{formatTime(m.time)}</span>
-                    <span className="block text-xs text-ink-muted">{m.type}</span>
+                    <span className="block text-xs text-ink-muted">{m.type === 'Missed' ? 'Missed chance' : m.type}</span>
                   </span>
                 </button>
               </li>
             ))}
           </ol>
-        </Section>
-      )}
-
-      {concerns.length > 0 && (
-        <Section title="Customer concerns">
-          <ul className="divide-y divide-line border border-line rounded-card">
-            {concerns.map((c, i) => (
-              <li key={i} className="flex items-start justify-between gap-3 px-3 py-2.5">
-                <div className="min-w-0">
-                  <p className="text-sm font-medium text-ink">{c.concern}</p>
-                  {has(c.agentReply) && <p className="text-xs text-ink-muted mt-0.5">Agent: {c.agentReply}</p>}
-                </div>
-                <StatusBadge tone={CONCERN_TONES[c.status]}>{c.status}</StatusBadge>
-              </li>
-            ))}
-          </ul>
-        </Section>
-      )}
-
-      {coaching ? (
-        <CounselorReview coaching={coaching} trend={trend} onPlay={audio.playFrom} />
-      ) : (
-        <Section title="Counselor performance">
-          <p className="text-sm text-ink-muted">{coachingNote}</p>
-        </Section>
-      )}
-
-      <details className="border border-line rounded-card">
-        <summary className="px-3 py-2.5 text-sm font-semibold text-ink cursor-pointer select-none">Full details</summary>
-        <div className="px-3 pb-3 pt-1">{details}</div>
-      </details>
+          </Fold>
+        )}
+        <Fold title="Full details">{details}</Fold>
+      </div>
     </div>
   );
 }
-

@@ -18,7 +18,7 @@ export type CallResult =
 export interface KeyMoment {
   /** Seconds from the start of the recording. */
   time: number;
-  type: 'Need' | 'Price' | 'Concern' | 'Interest' | 'Commitment' | 'Other';
+  type: 'Need' | 'Price' | 'Concern' | 'Interest' | 'Commitment' | 'Lead' | 'Missed' | 'Other';
   title: string;
   /** Exact words from the transcript. */
   quote: string;
@@ -28,6 +28,29 @@ export interface CallConcern {
   concern: string;
   status: 'Resolved' | 'Partly' | 'Open';
   agentReply: string;
+  /** The customer's exact words, or empty. */
+  quote: string;
+  time: number | null;
+}
+
+/** What kept the customer from joining on this call. */
+export interface LeadBlocker {
+  reason: string;
+  /** Who could have changed the result. */
+  owner: 'Counselor' | 'Customer' | 'Both' | 'Not clear';
+  detail: string;
+  quote: string;
+  time: number | null;
+}
+
+/** A moment where the agent lost ground, with what to say instead. */
+export interface MissedChance {
+  skill: string;
+  title: string;
+  happened: string;
+  quote: string;
+  time: number;
+  sayInstead: string;
 }
 
 export type SkillRating = 'Strong' | 'Okay' | 'Needs work' | 'Not clear';
@@ -38,6 +61,8 @@ export interface CoachingSkill {
   label: string;
   points: number;
   rating: SkillRating;
+  /** The yes/no questions behind the rating. */
+  checks: { label: string; result: 'Yes' | 'No' | 'N/A' }[];
   reason: string;
   tip: string;
   /** The agent's exact words, or empty. */
@@ -60,7 +85,8 @@ export interface FactCheck {
 }
 
 export interface CallCoaching {
-  version: 2;
+  /** 3: scored from yes/no checks. Version 2 scores are not comparable. */
+  version: 3;
   isCounsellingCall: boolean;
   /** False when the transcript is too broken to judge anyone by it. */
   transcriptClear: boolean;
@@ -68,9 +94,9 @@ export interface CallCoaching {
   score: number | null;
   judgedPoints: number;
   verdict: TrainingVerdict;
-  verdictReason: string;
+  didWell: string;
   skills: CoachingSkill[];
-  betterLines: { quote: string; time: number; better: string }[];
+  misses: MissedChance[];
   factChecks: FactCheck[];
   /** Statements left out because their exact words are not in the transcript. */
   unprovenClaims: number;
@@ -86,6 +112,8 @@ export interface CallSummary {
   customerQuestions: string[];
   customerObjections: string[];
   concerns: CallConcern[];
+  /** Null when the customer joined or there was no real conversation. */
+  lead: LeadBlocker | null;
   customerInterestLevel: 'High' | 'Medium' | 'Low' | 'Not identified';
   customerInterestEvidence: string;
   /** Only what was agreed on the call. */
@@ -96,7 +124,6 @@ export interface CallSummary {
   suggestedNextStep: string;
   importantCommitments: string[];
   amountsMentioned: string[];
-  attentionPoints: string[];
   keyMoments: KeyMoment[];
   overallSummary: string;
 }

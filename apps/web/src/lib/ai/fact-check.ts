@@ -35,7 +35,8 @@ export async function checkFacts(
   checks: FactCheck[],
   usage: { chatRequests: number; promptTokens: number; completionTokens: number },
 ): Promise<FactCheck[]> {
-  const open = checks.filter((c) => c.status === 'Not confirmed');
+  // Promises are included: "pass this exam and you are registered" is a promise the facts can settle
+  const open = checks.filter((c) => c.status === 'Not confirmed' || c.status === 'Not checked');
   const facts = factsFor(open.map((c) => c.claim));
   if (open.length === 0 || facts.length === 0) return checks;
   try {

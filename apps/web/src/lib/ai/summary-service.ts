@@ -1,11 +1,11 @@
 import { randomUUID } from 'node:crypto';
+import { analyzeCall } from './analyze';
 import { splitAudio, detectFormat, type AudioFormat } from './audio-chunks';
 import { convertToMp3, loadCallAudio } from './audio-source';
-import { reviewCounselor, verdictFor } from './coaching';
+import { verdictFor } from './coaching';
 import { getAiConfig } from './config';
 import { getAiProvider } from './provider';
 import { getSummaryModel } from './summary-store';
-import { summarizeTranscript } from './summarize';
 import { AiSummaryError, type TranscriptSegment, type TranscriptionResult } from './types';
 
 /** A run with no sign of life for this long (e.g. server restarted) may be started again. */
@@ -31,13 +31,9 @@ interface Usage {
   downloadMs: number;
   transcribeMs: number;
   summaryMs: number;
-  coachingMs: number;
   totalMs: number;
   transcriptReused: boolean;
 }
-
-/** The summary is ready but the counsellor review failed, so only the review has to be made again. */
-const isReviewPending = (doc: any): boolean => Boolean(doc?.summary && doc.reviewSource?.content && !doc.coaching);
 
 /** What the browser receives. Internal fields stay on the server. */
 export function toPublicSummary(doc: any) {
@@ -50,10 +46,8 @@ export function toPublicSummary(doc: any) {
     failedAt: doc.status === 'FAILED' ? doc.heartbeatAt || null : null,
     transcript: doc.transcript || null,
     summary: doc.summary || null,
-    coaching: doc.coaching?.version === 2 ? doc.coaching : null,
-    coachingError: doc.coachingError || '',
+    coaching: doc.coaching?.version >= 2 ? doc.coaching : null,
     coachingSkipped: doc.coachingSkipped === true,
-    reviewPending: isReviewPending(doc),
     transcribeModel: doc.transcribeModel || '',
     summaryModel: doc.summaryModel || '',
     usage: doc.usage || null,
@@ -90,7 +84,7 @@ const MIN_TREND_CALLS = 3;
 export async function getCounselorTrend(email: string, onlyVisible: (callIds: string[]) => Promise<string[]>) {
   if (!email) return null;
   const Model = await getSummaryModel();
-  const docs: any[] = await Model.find({ counselorEmail: email, 'coaching.version': 2, 'coaching.score': { $type: 'number' }, ...notExpired() })
+  const docs: any[] = await Model.find({ counselorEmail: email, 'coaching.version': 3, 'coaching.score': { $type: 'number' }, ...notExpired() })
     .select('callId coaching.score coaching.skills')
     .sort({ completedAt: -1 })
     .limit(100)
@@ -165,7 +159,7 @@ export async function startCallSummary(call: any, options: { regenerate: boolean
       .exec();
     // A transcript made with another model is replaced, so that switching to a better model takes effect
     const saved = doc.transcribeModel === config.transcribeModel ? doc : {};
-    void processCall(call, callId, runId, saved.transcript, isReviewPending(saved) ? saved.reviewSource : undefined);
+    void processCall(call, callId, runId, saved.transcript);
     return { started: true, doc };
   } catch (err: any) {
     // Someone else's run holds this call: the upsert hits the unique callId index.
@@ -179,7 +173,6 @@ async function processCall(
   callId: string,
   runId: string,
   savedTranscript?: TranscriptionResult,
-  savedReviewSource?: { label: string; content: string },
 ) {
   const config = getAiConfig();
   const startedAt = Date.now();
@@ -192,7 +185,6 @@ async function processCall(
     downloadMs: 0,
     transcribeMs: 0,
     summaryMs: 0,
-    coachingMs: 0,
     totalMs: 0,
     transcriptReused: false,
   };
@@ -214,49 +206,28 @@ async function processCall(
       usage.transcribeMs = Date.now() - t;
       if (!transcript.text) throw new AiSummaryError('NO_SPEECH', 'No speech was found in this recording.', 422);
       // Saved now so that a failed summary can be retried without transcribing again.
-      await save({ transcript, transcribeModel: config.transcribeModel, reviewSource: null });
+      await save({ transcript, transcribeModel: config.transcribeModel });
     }
 
-    const { segments, durationSeconds } = transcript;
-    let reviewSource = savedReviewSource;
-    if (reviewSource) {
-      await save({ stage: 'COACHING', coachingError: '' });
-    } else {
-      await save({ stage: 'SUMMARIZING' });
-      const s = Date.now();
-      const { summary, label, content } = await summarizeTranscript(transcript, usage);
-      usage.summaryMs = Date.now() - s;
-      const coachingSkipped = durationSeconds < config.minReviewSeconds;
-      if (!coachingSkipped) reviewSource = { label, content };
-      // Shown already while the counsellor review is being written
-      await save({
-        stage: 'COACHING',
-        summary,
-        summaryModel: config.summaryModel,
-        coaching: null,
-        coachingError: '',
-        coachingSkipped,
-        reviewSource: reviewSource || null,
-      });
-    }
-
-    const c = Date.now();
-    let coaching = null;
-    let coachingError = '';
-    try {
-      if (reviewSource) coaching = await reviewCounselor({ ...reviewSource, segments, durationSeconds }, usage);
-    } catch (err: any) {
-      // The summary is still useful on its own, so it is kept.
-      const known = err instanceof AiSummaryError;
-      console.error(`[AI] Counsellor review failed call=${callId} code=${known ? err.code : err?.name || 'Error'}`);
-      coachingError = known ? err.message : 'Something went wrong while reviewing the counsellor.';
-    }
-    usage.coachingMs = Date.now() - c;
+    await save({ stage: 'SUMMARIZING' });
+    const s = Date.now();
+    const { summary, coaching } = await analyzeCall(transcript, usage);
+    usage.summaryMs = Date.now() - s;
     usage.totalMs = Date.now() - startedAt;
-    await save({ status: 'COMPLETED', stage: '', coaching, coachingError, reviewSource: coaching ? null : reviewSource || null, coachingModel: config.coachingModel, usage, completedAt: new Date(), expiresAt: newExpiry() });
+    await save({
+      status: 'COMPLETED',
+      stage: '',
+      summary,
+      summaryModel: config.summaryModel,
+      coaching,
+      coachingSkipped: !coaching,
+      usage,
+      completedAt: new Date(),
+      expiresAt: newExpiry(),
+    });
     console.log(
       `[AI] Summary done call=${callId} audio=${Math.round(usage.audioSeconds)}s transcribe=${usage.transcribeMs}ms ` +
-        `summary=${usage.summaryMs}ms coaching=${usage.coachingMs}ms tokens=${usage.promptTokens}+${usage.completionTokens}`,
+        `analysis=${usage.summaryMs}ms tokens=${usage.promptTokens}+${usage.completionTokens}`,
     );
   } catch (err: any) {
     const known = err instanceof AiSummaryError;

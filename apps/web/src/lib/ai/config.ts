@@ -12,9 +12,8 @@ export function getAiConfig() {
     provider: (process.env.AI_PROVIDER || 'groq').trim().toLowerCase(),
     /** In tests on Hindi calls the faster whisper-large-v3-turbo wrote broken English; whisper-large-v3 did not. */
     transcribeModel: process.env.AI_TRANSCRIBE_MODEL || 'whisper-large-v3',
+    /** Also reviews the counsellor, so it must quote Hindi exactly: in tests gpt-oss-120b did, qwen3.8-27b did not. */
     summaryModel: process.env.AI_SUMMARY_MODEL || 'openai/gpt-oss-120b',
-    /** Reviews the counsellor. Must quote Hindi exactly: in tests gpt-oss-120b did, qwen3.8-27b did not. */
-    coachingModel: process.env.AI_COACHING_MODEL || process.env.AI_SUMMARY_MODEL || 'openai/gpt-oss-120b',
     /** Calls shorter than this get no counsellor review: too little is said to judge anyone. */
     minReviewSeconds: num(process.env.AI_MIN_REVIEW_SECONDS, 60),
     /** Compares statements about countries, qualifications and exams with exam-facts.ts. */
@@ -23,8 +22,8 @@ export function getAiConfig() {
     retentionDays: num(process.env.AI_SUMMARY_RETENTION_DAYS, 15),
     /** Groq's free tier accepts files up to 25 MB; stay a little below it. */
     maxUploadBytes: Math.floor(num(process.env.AI_MAX_UPLOAD_MB, 24) * 1024 * 1024),
-    /** Tokens per minute allowed for the summary model (input + output). */
-    tokensPerMinute: num(process.env.AI_SUMMARY_TPM, 8000),
+    /** Most tokens (input + output) to use in one request. The free Groq plan allows only 8000 per minute. */
+    tokensPerMinute: num(process.env.AI_SUMMARY_TPM, 60000),
     /** Optional. Only needed for formats the provider rejects (AMR) and M4A files over the limit. */
     ffmpegPath: (process.env.FFMPEG_PATH || '').trim(),
   };

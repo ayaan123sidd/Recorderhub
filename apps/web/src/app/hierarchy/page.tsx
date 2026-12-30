@@ -11,7 +11,7 @@ import { AppButton } from '@/components/ui/AppButton';
 import { AppInput } from '@/components/ui/AppInput';
 import { StatusBadge, type BadgeTone } from '@/components/ui/StatusBadge';
 
-type Level = 'ADMIN' | 'MANAGER' | 'TEAM_LEAD' | 'COUNSELOR';
+type Level = 'ADMIN' | 'HEAD_OF_SALES' | 'MANAGER' | 'COUNSELOR';
 
 interface HierarchyUser {
   _id: string;
@@ -22,13 +22,14 @@ interface HierarchyUser {
   isActive: boolean;
 }
 
+// Super Admin is L1; it cannot be assigned here
 const LEVELS: { value: Level; label: string; short: string; tone: BadgeTone; rank: number; hint: string }[] = [
-  { value: 'ADMIN', label: 'Admin', short: 'L1', tone: 'accent', rank: 1, hint: 'Sees own branch, view only' },
-  { value: 'MANAGER', label: 'Sales Manager', short: 'L2', tone: 'success', rank: 2, hint: 'Sees own branch, view only' },
-  { value: 'TEAM_LEAD', label: 'Team Lead', short: 'L3', tone: 'warning', rank: 3, hint: 'Sees own team' },
-  { value: 'COUNSELOR', label: 'Counselor', short: 'L4', tone: 'neutral', rank: 4, hint: 'Sees own calls' },
+  { value: 'ADMIN', label: 'Admin', short: 'L2', tone: 'accent', rank: 1, hint: 'Sees own branch, view only' },
+  { value: 'HEAD_OF_SALES', label: 'Head of Sales', short: 'L3', tone: 'accent', rank: 2, hint: 'Sees own branch, view only' },
+  { value: 'MANAGER', label: 'Sales Manager', short: 'L4', tone: 'success', rank: 3, hint: 'Sees own branch, view only' },
+  { value: 'COUNSELOR', label: 'Counselor', short: 'L5', tone: 'neutral', rank: 4, hint: 'Sees own calls' },
 ];
-const levelInfo = (l: Level) => LEVELS.find((x) => x.value === l) || LEVELS[3];
+const levelInfo = (l: Level) => LEVELS.find((x) => x.value === l) || LEVELS[LEVELS.length - 1];
 const byLevelThenName = (a: HierarchyUser, b: HierarchyUser) =>
   levelInfo(a.level).rank - levelInfo(b.level).rank || a.name.localeCompare(b.name);
 const sameIds = (a: string[], b: string[]) => a.length === b.length && [...a].sort().join(',') === [...b].sort().join(',');
@@ -229,7 +230,7 @@ function TeamBuilder({
   onSaved: () => Promise<void>;
 }) {
   const [managerId, setManagerId] = useState('');
-  const [managerLevel, setManagerLevel] = useState<Level>('TEAM_LEAD');
+  const [managerLevel, setManagerLevel] = useState<Level>('MANAGER');
   const [ticked, setTicked] = useState<Set<string>>(new Set());
   const [keepOther, setKeepOther] = useState(false);
   const [q, setQ] = useState('');
@@ -252,7 +253,7 @@ function TeamBuilder({
     setMsg(null);
     setQ('');
     const m = byId.get(id);
-    const level = m && m.level !== 'COUNSELOR' ? m.level : 'TEAM_LEAD';
+    const level = m && m.level !== 'COUNSELOR' ? m.level : 'MANAGER';
     setManagerLevel(level);
     // Several Admins usually share the same managers, so for Admins "Add" is the default; otherwise "Move"
     setKeepOther(level === 'ADMIN');
@@ -611,7 +612,7 @@ export default function HierarchyPage() {
     let ok = 0;
     let failed = 0;
     const messages: Record<string, { ok: boolean; text: string }> = {};
-    // Higher levels first, so a new Team Lead exists before counselors are placed under them
+    // Higher levels first, so a new Sales Manager exists before counselors are placed under them
     const ids = users.filter((u) => selected.has(u._id)).sort(byLevelThenName).map((u) => u._id);
     for (const id of ids) {
       const body: any = { userId: id };
@@ -757,7 +758,15 @@ export default function HierarchyPage() {
         />
 
         {/* Level summary */}
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
+          <AppCard className="p-4 space-y-1">
+            <div className="flex items-center gap-2">
+              <StatusBadge tone="error">L1</StatusBadge>
+              <span className="text-sm font-semibold text-ink">Super Admin</span>
+            </div>
+            <div className="text-2xl font-semibold text-ink">{superAdmins.length}</div>
+            <div className="text-xs text-ink-muted">Sees and edits everything</div>
+          </AppCard>
           {LEVELS.map((l) => (
             <AppCard key={l.value} className="p-4 space-y-1">
               <div className="flex items-center gap-2">

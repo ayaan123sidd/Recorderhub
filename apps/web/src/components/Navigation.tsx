@@ -251,8 +251,9 @@ export function useUserRole() {
 
   const isSuperAdmin = role === 'SUPER_ADMIN';
   const isAdmin = role === 'ADMIN' || role === 'COMPANY_ADMIN';
-  const isManager = role === 'MANAGER' || role === 'SALES_MANAGER';
-  const isTeamLead = role === 'TEAM_LEAD';
+  // Head of Sales has the same pages and view-only rights; what they see is wider because of who is below them
+  const isManager = role === 'HEAD_OF_SALES' || role === 'MANAGER' || role === 'SALES_MANAGER' || role === 'TEAM_LEAD';
+  const isTeamLead = false; // former level: these users are Sales Managers now
   const isCounselor = role === 'COUNSELOR' || role === 'AGENT' || role === 'SALES_AGENT' || role === 'SALES';
   const isAuthenticated = Boolean(email && role);
 

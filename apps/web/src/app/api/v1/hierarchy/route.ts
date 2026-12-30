@@ -9,20 +9,10 @@ import { UserModel } from '@/lib/models';
 import { cacheDel } from '@/lib/cache';
 import { COUNSELORS_CACHE_KEY } from '@/lib/cache-service';
 import { requireAdmin } from '@/lib/require-session';
-import { getAccessLevel, toManagerIdList, validateReportsTo, type AccessLevel } from '@/lib/access-control';
+import { getAccessLevel, LEVEL_RANK, ROLE_FOR_LEVEL, toManagerIdList, validateReportsTo, type AccessLevel } from '@/lib/access-control';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
-
-// Role values stored on the user for each level (SALES is the existing counselor value)
-const ROLE_FOR_LEVEL: Record<string, string> = {
-  ADMIN: 'ADMIN',
-  MANAGER: 'MANAGER',
-  TEAM_LEAD: 'TEAM_LEAD',
-  COUNSELOR: 'SALES',
-};
-
-const RANK: Record<AccessLevel, number> = { SUPER_ADMIN: 0, ADMIN: 1, MANAGER: 2, TEAM_LEAD: 3, COUNSELOR: 4 };
 
 const isGuest = (u: any) => u?.isGuest === true || String(u?.role || '').toUpperCase() === 'GUEST';
 
@@ -110,10 +100,10 @@ export async function PUT(req: Request) {
     }
     if (reportsTo.length > 0) {
       const managers = await (UserModel as any).find({ _id: { $in: reportsTo } }).select('role firstName').lean().exec();
-      const tooLow = managers.find((m: any) => RANK[getAccessLevel(m.role)] >= RANK[level]);
+      const tooLow = managers.find((m: any) => LEVEL_RANK[getAccessLevel(m.role)] >= LEVEL_RANK[level]);
       if (tooLow) {
         return NextResponse.json(
-          { message: `${tooLow.firstName || 'A selected manager'} is not at a higher level than this user (e.g. a Counselor reports to a Team Lead or Sales Manager).` },
+          { message: `${tooLow.firstName || 'A selected manager'} is not at a higher level than this user (e.g. a Counselor reports to a Sales Manager).` },
           { status: 400 },
         );
       }

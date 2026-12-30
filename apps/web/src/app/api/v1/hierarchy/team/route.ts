@@ -1,7 +1,7 @@
 // "Build Team": pick one manager, tick the people under them, save. (Super Admin only)
 //
 // POST { managerId, managerLevel, memberIds, keepOtherManagers? }
-//  - sets the manager's level (Admin / Sales Manager / Team Lead)
+//  - sets the manager's level (Admin / Head of Sales / Sales Manager)
 //  - ticked people report to this manager (by default this replaces their old manager;
 //    with keepOtherManagers they keep their other managers too)
 //  - people who reported to this manager but are no longer ticked are taken off this manager
@@ -14,15 +14,13 @@ import { UserModel } from '@/lib/models';
 import { cacheDel } from '@/lib/cache';
 import { COUNSELORS_CACHE_KEY } from '@/lib/cache-service';
 import { requireAdmin } from '@/lib/require-session';
-import { getAccessLevel, toManagerIdList, type AccessLevel } from '@/lib/access-control';
+import { getAccessLevel, LEVEL_RANK, ROLE_FOR_LEVEL, toManagerIdList, type AccessLevel } from '@/lib/access-control';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
 
-const ROLE_FOR_LEVEL: Record<string, string> = { ADMIN: 'ADMIN', MANAGER: 'MANAGER', TEAM_LEAD: 'TEAM_LEAD', COUNSELOR: 'SALES' };
-const RANK: Record<AccessLevel, number> = { SUPER_ADMIN: 0, ADMIN: 1, MANAGER: 2, TEAM_LEAD: 3, COUNSELOR: 4 };
 const LABEL: Record<AccessLevel, string> = {
-  SUPER_ADMIN: 'Super Admin', ADMIN: 'Admin', MANAGER: 'Sales Manager', TEAM_LEAD: 'Team Lead', COUNSELOR: 'Counselor',
+  SUPER_ADMIN: 'Super Admin', ADMIN: 'Admin', HEAD_OF_SALES: 'Head of Sales', MANAGER: 'Sales Manager', COUNSELOR: 'Counselor',
 };
 
 const bad = (message: string) => NextResponse.json({ message }, { status: 400 });
@@ -39,7 +37,7 @@ export async function POST(req: Request) {
     const keepOtherManagers = body.keepOtherManagers === true;
 
     if (!mongoose.Types.ObjectId.isValid(managerId)) return bad('Please choose a manager.');
-    if (!['ADMIN', 'MANAGER', 'TEAM_LEAD'].includes(managerLevel)) return bad('Manager level must be Admin, Sales Manager or Team Lead.');
+    if (!['ADMIN', 'HEAD_OF_SALES', 'MANAGER'].includes(managerLevel)) return bad('Manager level must be Admin, Head of Sales or Sales Manager.');
     if (memberIds.includes(managerId)) return bad('A manager cannot be in their own team.');
 
     // Current state of everyone who can be in the hierarchy
@@ -99,7 +97,7 @@ export async function POST(req: Request) {
       for (const mid of u.reportsTo) {
         const boss = state.get(mid);
         if (!boss) continue; // stale link to a deleted user; ignored everywhere else too
-        if (RANK[boss.level] >= RANK[u.level]) {
+        if (LEVEL_RANK[boss.level] >= LEVEL_RANK[u.level]) {
           if (mid === managerId) {
             return bad(`${u.name} is a ${LABEL[u.level]}, so they can't be in the team of a ${LABEL[managerLevel]}. Only people at a lower level can be added.`);
           }

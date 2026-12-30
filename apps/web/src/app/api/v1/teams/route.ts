@@ -106,9 +106,9 @@ export async function POST(req: Request) {
     const teamLeadEmail = body.teamLeadEmail || adminUser?.email || (admin.includes('@') ? admin : undefined);
     const teamLeadId = body.teamLeadId || (adminUser?._id ? adminUser._id.toString() : undefined);
 
-    // Promote assigned user to TEAM_LEAD if they are currently COUNSELOR/AGENT
+    // Promote assigned user to Sales Manager if they are currently COUNSELOR/AGENT
     if (adminUser && (adminUser.role === 'COUNSELOR' || adminUser.role === 'AGENT' || adminUser.role === 'SALES')) {
-      await (UserModel as any).updateOne({ _id: adminUser._id }, { $set: { role: 'TEAM_LEAD' } });
+      await (UserModel as any).updateOne({ _id: adminUser._id }, { $set: { role: 'MANAGER' } });
     }
 
     const newTeam = await (TeamModel as any).findOneAndUpdate(
@@ -202,7 +202,7 @@ export async function PUT(req: Request) {
         updateData.teamLeadEmail = adminUser.email;
         updateData.teamLeadId = adminUser._id.toString();
         if (adminUser.role === 'COUNSELOR' || adminUser.role === 'AGENT' || adminUser.role === 'SALES') {
-          await (UserModel as any).updateOne({ _id: adminUser._id }, { $set: { role: 'TEAM_LEAD' } });
+          await (UserModel as any).updateOne({ _id: adminUser._id }, { $set: { role: 'MANAGER' } });
         }
       } else if (adminTrimmed.includes('@')) {
         updateData.teamLeadEmail = adminTrimmed.toLowerCase();

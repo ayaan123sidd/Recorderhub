@@ -159,13 +159,21 @@ function CounselorsAndTeamsInner() {
   };
 
   // Hierarchy level labels shown in the user forms and list
+  /** The value the role dropdown has for a stored role: older names have no option of their own. */
+  const toRoleOption = (r?: string) => {
+    const v = (r || '').toUpperCase();
+    if (v === 'COMPANY_ADMIN') return 'ADMIN';
+    if (v === 'SALES_MANAGER' || v === 'TEAM_LEAD') return 'MANAGER';
+    return ['ADMIN', 'HEAD_OF_SALES', 'MANAGER', 'GUEST'].includes(v) ? v : 'SALES';
+  };
+
   const getHierarchyRoleLabel = (r?: string) => {
     const v = (r || '').toUpperCase();
-    if (v === 'ADMIN' || v === 'COMPANY_ADMIN') return 'Admin (L1)';
-    if (v === 'MANAGER' || v === 'SALES_MANAGER') return 'Sales Manager (L2)';
-    if (v === 'TEAM_LEAD') return 'Team Lead (L3)';
+    if (v === 'ADMIN' || v === 'COMPANY_ADMIN') return 'Admin (L2)';
+    if (v === 'HEAD_OF_SALES') return 'Head of Sales (L3)';
+    if (v === 'MANAGER' || v === 'SALES_MANAGER' || v === 'TEAM_LEAD') return 'Sales Manager (L4)';
     if (v === 'GUEST') return 'Guest';
-    return 'Counselor (L4)';
+    return 'Counselor (L5)';
   };
 
   const getCounselorDisplayName = (c: any) =>
@@ -958,7 +966,7 @@ function CounselorsAndTeamsInner() {
     setEmail(counselor.email || '');
     setPhoneNumber(counselor.phoneNumber || '');
     const isG = Boolean(counselor.isGuest || (counselor.role || '').toUpperCase() === 'GUEST');
-    setRole(isG ? 'GUEST' : (counselor.role || 'COUNSELOR'));
+    setRole(isG ? 'GUEST' : toRoleOption(counselor.role));
     setIsActiveStatus(!isG && counselor.isActive !== false);
     setEditNewPassword('');
     setShowEditPassword(false);
@@ -969,7 +977,7 @@ function CounselorsAndTeamsInner() {
     setLastName('');
     setEmail('');
     setPhoneNumber('');
-    setRole('COUNSELOR');
+    setRole('SALES');
     setIsActiveStatus(true);
     setPassword('');
     setEditNewPassword('');
@@ -1005,8 +1013,7 @@ function CounselorsAndTeamsInner() {
         roleUpper === userRoleFilter.toUpperCase() ||
         (userRoleFilter === 'SALES' && (roleUpper === 'COUNSELOR' || roleUpper === 'AGENT' || roleUpper === 'SALES_AGENT')) ||
         (userRoleFilter === 'ADMIN' && roleUpper === 'COMPANY_ADMIN') ||
-        (userRoleFilter === 'MANAGER' && (roleUpper === 'MANAGER' || roleUpper === 'SALES_MANAGER')) ||
-        (userRoleFilter === 'TEAM_LEAD' && roleUpper === 'TEAM_LEAD')
+        (userRoleFilter === 'MANAGER' && (roleUpper === 'MANAGER' || roleUpper === 'SALES_MANAGER' || roleUpper === 'TEAM_LEAD'))
       ));
 
     const matchesStatus =
@@ -1041,7 +1048,7 @@ function CounselorsAndTeamsInner() {
             <div className="space-y-2">
               <h2 className="text-2xl font-bold text-slate-900 tracking-tight">Access Restricted</h2>
               <p className="text-xs text-slate-500 leading-relaxed max-w-sm mx-auto">
-                Team and User Management are restricted to Administrators and Team Leads. Sales users have access exclusively to their Call Logs and Analytics.
+                Team and User Management are restricted to Administrators and Sales Managers. Sales users have access exclusively to their Call Logs and Analytics.
               </p>
             </div>
             <div className="pt-2">
@@ -1398,8 +1405,8 @@ function CounselorsAndTeamsInner() {
                     <option value="All">All Roles</option>
                     <option value="SALES">Sales</option>
                     <option value="ADMIN">Admin</option>
-                    <option value="MANAGER">Manager</option>
-                    <option value="TEAM_LEAD">Team Lead</option>
+                    <option value="HEAD_OF_SALES">Head of Sales</option>
+                    <option value="MANAGER">Sales Manager</option>
                     <option value="GUEST">Guest (Resigned)</option>
                   </select>
                   <ChevronDown className="w-3.5 h-3.5 text-slate-400 absolute right-2.5 top-3 pointer-events-none" />
@@ -1497,8 +1504,7 @@ function CounselorsAndTeamsInner() {
                         const isGuestUser = Boolean(c.isGuest || roleUpper === 'GUEST');
                         const isRoleAdmin = roleUpper === 'ADMIN' || roleUpper === 'COMPANY_ADMIN';
                         const isRoleSales = roleUpper === 'SALES' || roleUpper === 'COUNSELOR' || roleUpper === 'AGENT' || roleUpper === 'SALES_AGENT';
-                        const isRoleManager = roleUpper === 'MANAGER' || roleUpper === 'SALES_MANAGER';
-                        const isRoleLead = roleUpper === 'TEAM_LEAD';
+                        const isRoleManager = roleUpper === 'MANAGER' || roleUpper === 'SALES_MANAGER' || roleUpper === 'TEAM_LEAD';
 
                         return (
                           <tr
@@ -1550,13 +1556,13 @@ function CounselorsAndTeamsInner() {
                                 <span className="inline-flex items-center justify-center bg-[#fff7ed] text-[#ea580c] border border-[#fed7aa] px-3 py-0.5 rounded text-xs font-bold uppercase tracking-wide">
                                   SALES
                                 </span>
+                              ) : roleUpper === 'HEAD_OF_SALES' ? (
+                                <span className="inline-flex items-center justify-center bg-[#f0fdfa] text-[#0f766e] border border-[#99f6e4] px-3 py-0.5 rounded text-xs font-bold uppercase tracking-wide">
+                                  HEAD OF SALES
+                                </span>
                               ) : isRoleManager ? (
                                 <span className="inline-flex items-center justify-center bg-[#faf5ff] text-[#9333ea] border border-[#e9d5ff] px-3 py-0.5 rounded text-xs font-bold uppercase tracking-wide">
-                                  MANAGER
-                                </span>
-                              ) : isRoleLead ? (
-                                <span className="inline-flex items-center justify-center bg-[#eef2ff] text-[#4f46e5] border border-[#c7d2fe] px-3 py-0.5 rounded text-xs font-bold uppercase tracking-wide">
-                                  TEAM LEAD
+                                  SALES MANAGER
                                 </span>
                               ) : (
                                 <span className="inline-flex items-center justify-center bg-slate-100 text-slate-700 border border-slate-200 px-3 py-0.5 rounded text-xs font-bold uppercase tracking-wide">
@@ -1966,7 +1972,7 @@ function CounselorsAndTeamsInner() {
                 </div>
 
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">Team Admin / Team Lead</label>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Team Admin / Sales Manager</label>
                   <select
                     value={newTeamAdmin}
                     onChange={(e) => setNewTeamAdmin(e.target.value)}
@@ -2251,10 +2257,10 @@ function CounselorsAndTeamsInner() {
                       }}
                       className="w-full bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-rose-500/20 cursor-pointer"
                     >
-                      <option value="ADMIN">Admin (L1) – sees own branch, view only</option>
-                      <option value="MANAGER">Sales Manager (L2) – sees own team, view only</option>
-                      <option value="TEAM_LEAD">Team Lead (L3) – sees own team</option>
-                      <option value="SALES">Counselor (L4) – sees own calls</option>
+                      <option value="ADMIN">Admin (L2) – sees own branch, view only</option>
+                      <option value="HEAD_OF_SALES">Head of Sales (L3) – sees own branch, view only</option>
+                      <option value="MANAGER">Sales Manager (L4) – sees own team, view only</option>
+                      <option value="SALES">Counselor (L5) – sees own calls</option>
                       <option value="GUEST">Guest (Resigned)</option>
                     </select>
                   </div>
@@ -2410,10 +2416,10 @@ function CounselorsAndTeamsInner() {
                       }}
                       className="w-full bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-rose-500/20 cursor-pointer"
                     >
-                      <option value="ADMIN">Admin (L1) – sees own branch, view only</option>
-                      <option value="MANAGER">Sales Manager (L2) – sees own team, view only</option>
-                      <option value="TEAM_LEAD">Team Lead (L3) – sees own team</option>
-                      <option value="SALES">Counselor (L4) – sees own calls</option>
+                      <option value="ADMIN">Admin (L2) – sees own branch, view only</option>
+                      <option value="HEAD_OF_SALES">Head of Sales (L3) – sees own branch, view only</option>
+                      <option value="MANAGER">Sales Manager (L4) – sees own team, view only</option>
+                      <option value="SALES">Counselor (L5) – sees own calls</option>
                       <option value="GUEST">Guest (Resigned)</option>
                     </select>
                   </div>

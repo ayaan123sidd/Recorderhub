@@ -66,10 +66,12 @@ export function UserProfileMenu() {
       case 'ADMIN':
       case 'COMPANY_ADMIN':
         return 'System Admin';
+      case 'HEAD_OF_SALES':
+        return 'Head of Sales';
       case 'MANAGER':
-        return 'Manager';
-      case 'TEAM_LEAD':
-        return 'Team Lead';
+      case 'SALES_MANAGER':
+      case 'TEAM_LEAD': // former level
+        return 'Sales Manager';
       case 'COUNSELOR':
       case 'AGENT':
         return 'Counselor';
@@ -84,6 +86,7 @@ export function UserProfileMenu() {
       case 'ADMIN':
       case 'COMPANY_ADMIN':
         return 'accent';
+      case 'HEAD_OF_SALES':
       case 'MANAGER':
       case 'TEAM_LEAD':
         return 'success';

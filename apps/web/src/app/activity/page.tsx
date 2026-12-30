@@ -267,7 +267,7 @@ export default function ActivityAuditPage() {
     if (r === 'ADMIN' || r === 'COMPANY_ADMIN') {
       return <StatusBadge tone="warning">Admin</StatusBadge>;
     }
-    if (r === 'MANAGER' || r === 'TEAM_LEAD') {
+    if (r === 'HEAD_OF_SALES' || r === 'MANAGER' || r === 'TEAM_LEAD') {
       return <StatusBadge tone="accent">Lead</StatusBadge>;
     }
     return <StatusBadge tone="success">Counselor</StatusBadge>;

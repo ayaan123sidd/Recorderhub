@@ -3,26 +3,37 @@
 // Levels (highest first):
 //   SUPER_ADMIN – full control and sees every call; the only role that can create/edit/delete anything.
 //   ADMIN       – sees own calls + everyone below them, can filter and export; no edits.
+//   HEAD_OF_SALES – above the Sales Managers; sees own calls + everyone below them; no edits.
 //   MANAGER     – (Sales Manager) sees own calls + everyone below them, at any depth; no edits.
-//   TEAM_LEAD   – sees own calls + everyone below them, at any depth.
 //   COUNSELOR   – sees only their own calls.
+// The former Team Lead level no longer exists: users still stored as TEAM_LEAD count as MANAGER.
 // People at the same level never see each other's teams.
 //
 // "Who reports to whom" lives on each user as `reportsTo`: a list of manager user _ids
 // (a person can report to more than one manager). Visibility follows those links, so a
-// person sees everyone below them, whether or not there is a Team Lead in between.
+// person sees everyone below them, at any depth.
 
 import mongoose from 'mongoose';
 import { DeviceModel, UserModel } from '@/lib/models';
 
-export type AccessLevel = 'SUPER_ADMIN' | 'ADMIN' | 'MANAGER' | 'TEAM_LEAD' | 'COUNSELOR';
+export type AccessLevel = 'SUPER_ADMIN' | 'ADMIN' | 'HEAD_OF_SALES' | 'MANAGER' | 'COUNSELOR';
+
+/** Position in the hierarchy, highest first. People report only to someone with a lower number. */
+export const LEVEL_RANK: Record<AccessLevel, number> = {
+  SUPER_ADMIN: 0, ADMIN: 1, HEAD_OF_SALES: 2, MANAGER: 3, COUNSELOR: 4,
+};
+
+/** Role value stored on the user for each level that can be assigned (SALES is the existing counselor value). */
+export const ROLE_FOR_LEVEL: Record<string, string> = {
+  ADMIN: 'ADMIN', HEAD_OF_SALES: 'HEAD_OF_SALES', MANAGER: 'MANAGER', COUNSELOR: 'SALES',
+};
 
 export function getAccessLevel(role: unknown): AccessLevel {
   const r = String(role || '').toUpperCase().trim();
   if (r === 'SUPER_ADMIN') return 'SUPER_ADMIN';
   if (r === 'ADMIN' || r === 'COMPANY_ADMIN') return 'ADMIN';
-  if (r === 'MANAGER' || r === 'SALES_MANAGER') return 'MANAGER';
-  if (r === 'TEAM_LEAD') return 'TEAM_LEAD';
+  if (r === 'HEAD_OF_SALES') return 'HEAD_OF_SALES';
+  if (r === 'MANAGER' || r === 'SALES_MANAGER' || r === 'TEAM_LEAD') return 'MANAGER';
   return 'COUNSELOR';
 }
 

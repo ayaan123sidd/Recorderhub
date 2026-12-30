@@ -11,23 +11,23 @@ export interface FilterPerson {
   _id: string;
   name: string;
   email: string;
-  level: 'SUPER_ADMIN' | 'ADMIN' | 'MANAGER' | 'TEAM_LEAD' | 'COUNSELOR';
+  level: 'SUPER_ADMIN' | 'ADMIN' | 'HEAD_OF_SALES' | 'MANAGER' | 'COUNSELOR';
   depth: number;
 }
 
 const LEVEL_LABEL: Record<FilterPerson['level'], string> = {
   SUPER_ADMIN: 'Super Admin',
   ADMIN: 'Admin',
+  HEAD_OF_SALES: 'Head of Sales',
   MANAGER: 'Sales Manager',
-  TEAM_LEAD: 'Team Lead',
   COUNSELOR: 'Counselor',
 };
 
 const LEVEL_STYLE: Record<FilterPerson['level'], string> = {
   SUPER_ADMIN: 'bg-rose-50 text-rose-700',
   ADMIN: 'bg-purple-50 text-purple-700',
+  HEAD_OF_SALES: 'bg-teal-50 text-teal-700',
   MANAGER: 'bg-blue-50 text-blue-700',
-  TEAM_LEAD: 'bg-amber-50 text-amber-700',
   COUNSELOR: 'bg-slate-100 text-slate-600',
 };
 

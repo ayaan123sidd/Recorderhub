@@ -17,7 +17,7 @@ export async function GET(req: Request) {
   try {
     await connectToDatabase();
     const level = getAccessLevel(auth.user?.role);
-    const showPhoneNumbers = level === 'SUPER_ADMIN' || level === 'ADMIN' || level === 'MANAGER';
+    const showPhoneNumbers = level === 'SUPER_ADMIN' || level === 'ADMIN' || level === 'HEAD_OF_SALES' || level === 'MANAGER';
     const showWelcomeStatus = level === 'SUPER_ADMIN';
 
     // Hierarchy: Super Admin / Admin list everyone; others list only themselves and their branch

@@ -2,13 +2,13 @@ import { NextResponse } from 'next/server';
 import { getAiConfig } from '@/lib/ai/config';
 import { findSavedSummaries } from '@/lib/ai/summary-service';
 import { filterVisibleCallIds } from '@/lib/ai/visible-calls';
-import { requireSession } from '@/lib/require-session';
+import { requireAdmin } from '@/lib/require-session';
 
 export const dynamic = 'force-dynamic';
 
-/** GET ?ids=a,b,c: which of these calls have saved insights, and until when. Uses no AI. */
+/** GET ?ids=a,b,c: which of these calls have saved insights, and until when. Uses no AI. Super Admin only. */
 export async function GET(req: Request) {
-  const auth = await requireSession(req);
+  const auth = await requireAdmin(req);
   if (!auth.ok) return auth.response;
   if (!getAiConfig().enabled) return NextResponse.json({ saved: {} });
   try {

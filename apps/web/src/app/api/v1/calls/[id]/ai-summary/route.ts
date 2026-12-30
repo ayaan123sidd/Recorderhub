@@ -1,12 +1,12 @@
 import { NextResponse } from 'next/server';
-import { buildCallScopeCondition, canManage } from '@/lib/access-control';
+import { buildCallScopeCondition } from '@/lib/access-control';
 import { getAiConfig } from '@/lib/ai/config';
 import { getCallSummary, getCounselorTrend, startCallSummary, toPublicSummary } from '@/lib/ai/summary-service';
 import { AiSummaryError } from '@/lib/ai/types';
 import { filterVisibleCallIds } from '@/lib/ai/visible-calls';
 import { connectToDatabase } from '@/lib/db';
 import { CallModel } from '@/lib/models';
-import { requireSession } from '@/lib/require-session';
+import { requireAdmin } from '@/lib/require-session';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -36,30 +36,29 @@ function errorResponse(err: any) {
 
 const disabled = () => NextResponse.json({ message: 'Call insights are not enabled.' }, { status: 404 });
 
-/** GET: saved transcript, summary and processing status. Never starts processing. */
+/** GET: saved transcript, summary and processing status. Never starts processing. Super Admin only. */
 export async function GET(req: Request, { params }: { params: { id: string } }) {
-  const auth = await requireSession(req);
+  const auth = await requireAdmin(req);
   if (!auth.ok) return auth.response;
   const config = getAiConfig();
   if (!config.enabled) return disabled();
   try {
     const call = await findCall(params.id, auth.user);
-    const canGenerate = canManage(auth.user);
     const result = toPublicSummary(await getCallSummary(String(call._id)));
     const email = String(call.counselorEmail || '').toLowerCase().trim();
     return NextResponse.json({
       result,
       trend: result?.coaching ? await getCounselorTrend(email, (ids) => filterVisibleCallIds(ids, auth.user)) : null,
-      canGenerate,
+      canGenerate: true,
     });
   } catch (err) {
     return errorResponse(err);
   }
 }
 
-/** POST { consentConfirmed: true, regenerate?: boolean }: starts processing this one recording. */
+/** POST { consentConfirmed: true, regenerate?: boolean }: starts processing this one recording. Super Admin only. */
 export async function POST(req: Request, { params }: { params: { id: string } }) {
-  const auth = await requireSession(req, ['SUPER_ADMIN']);
+  const auth = await requireAdmin(req);
   if (!auth.ok) return auth.response;
   if (!getAiConfig().enabled) return disabled();
   try {

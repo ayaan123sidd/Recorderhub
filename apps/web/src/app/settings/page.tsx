@@ -10,6 +10,7 @@ import { AppInput } from '@/components/ui/AppInput';
 import { StatusBadge } from '@/components/ui/StatusBadge';
 import Link from 'next/link';
 import { ShieldCheck, Database, Award, Save, RefreshCw, Shield, CheckCircle2, AlertCircle, Smartphone, LogOut } from 'lucide-react';
+import { AiCostCard } from '@/components/AiCostCard';
 import { ApkReleaseManagerModal } from '@/components/ApkReleaseManagerModal';
 
 export default function SettingsPage() {
@@ -517,6 +518,8 @@ export default function SettingsPage() {
             </div>
           </AppCard>
         </form>
+
+        <AiCostCard />
 
         {/* Session Security: log out every user at once */}
         <AppCard>

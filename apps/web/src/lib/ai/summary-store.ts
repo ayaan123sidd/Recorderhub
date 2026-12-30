@@ -36,7 +36,7 @@ let separate: Promise<mongoose.Connection> | null = null;
  * Summaries go to AI_SUMMARY_MONGODB_URI when it is set, so testing never writes to the main database.
  * Without it they are stored in the main database.
  */
-async function getConnection(): Promise<mongoose.Connection> {
+export async function getSummaryConnection(): Promise<mongoose.Connection> {
   const uri = (process.env.AI_SUMMARY_MONGODB_URI || '').trim();
   if (!uri) return (await connectToDatabase()).connection;
   separate ??= mongoose
@@ -50,7 +50,7 @@ async function getConnection(): Promise<mongoose.Connection> {
 }
 
 export async function getSummaryModel(): Promise<mongoose.Model<any>> {
-  const connection = await getConnection();
+  const connection = await getSummaryConnection();
   const model = connection.models.AiCallSummary || connection.model('AiCallSummary', AiCallSummarySchema);
   // The unique index prevents duplicate runs and the expiresAt index deletes old results. They are created
   // here explicitly because the main connection has autoIndex switched off. Creating an index that already exists does nothing.

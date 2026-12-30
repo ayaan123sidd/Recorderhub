@@ -507,7 +507,7 @@ function SalestrailCallsInner() {
   const [reviewBookmark, setReviewBookmark] = useState<boolean>(false);
   const [savingReview, setSavingReview] = useState(false);
 
-  // Call Insights (POC): the button is shown only when the server has the feature switched on
+  // Call Insights (POC): the button is shown only to Super Admin, and only when the server has the feature switched on
   const [aiSummaryEnabled, setAiSummaryEnabled] = useState(false);
   const [aiSummaryCall, setAiSummaryCall] = useState<any | null>(null);
   const [savedInsights, setSavedInsights] = useState<Record<string, string | null>>({});

@@ -1,3 +1,4 @@
+import { recordUse } from './cost-log';
 import { AiSummaryError, type AiProvider, type ChatRequest } from './types';
 
 const BASE_URL = 'https://api.groq.com/openai/v1';
@@ -100,6 +101,7 @@ export function createGroqProvider(): AiProvider {
         },
         180_000,
       );
+      recordUse({ kind: 'audio', model, audioSeconds: Number(data.duration) || 0 });
       const segments = (Array.isArray(data.segments) ? data.segments : [])
         // Whisper invents text over silence; drop segments it is itself unsure about.
         .filter((s: any) => !(s.no_speech_prob > 0.8 && s.avg_logprob < -0.8))
@@ -136,6 +138,14 @@ export function createGroqProvider(): AiProvider {
         }),
         120_000,
       );
+      // Before the checks below: a reply that turns out unusable is billed too
+      recordUse({
+        kind: 'chat',
+        model,
+        promptTokens: data.usage?.prompt_tokens || 0,
+        cachedTokens: data.usage?.prompt_tokens_details?.cached_tokens || 0,
+        completionTokens: data.usage?.completion_tokens || 0,
+      });
       const choice = data.choices?.[0];
       if (choice?.finish_reason === 'length' || !choice?.message?.content) {
         throw new AiSummaryError('AI_INCOMPLETE', 'The AI reply was incomplete. Please try again.', 502);

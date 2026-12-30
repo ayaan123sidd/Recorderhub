@@ -4,6 +4,7 @@ import { splitAudio, detectFormat, type AudioFormat } from './audio-chunks';
 import { convertToMp3, loadCallAudio } from './audio-source';
 import { verdictFor } from './coaching';
 import { getAiConfig } from './config';
+import { measureCost, saveCost, type CostLine } from './cost-log';
 import { getAiProvider } from './provider';
 import { getSummaryModel } from './summary-store';
 import { AiSummaryError, type TranscriptSegment, type TranscriptionResult } from './types';
@@ -159,7 +160,10 @@ export async function startCallSummary(call: any, options: { regenerate: boolean
       .exec();
     // A transcript made with another model is replaced, so that switching to a better model takes effect
     const saved = doc.transcribeModel === config.transcribeModel ? doc : {};
-    void processCall(call, callId, runId, saved.transcript);
+    const costs = new Map<string, CostLine>();
+    void measureCost(costs, () => processCall(call, callId, runId, saved.transcript)).then((status) =>
+      saveCost({ runId, callId, status, provider: config.provider, requestedBy: options.requestedBy }, costs),
+    );
     return { started: true, doc };
   } catch (err: any) {
     // Someone else's run holds this call: the upsert hits the unique callId index.
@@ -173,7 +177,7 @@ async function processCall(
   callId: string,
   runId: string,
   savedTranscript?: TranscriptionResult,
-) {
+): Promise<'COMPLETED' | 'FAILED'> {
   const config = getAiConfig();
   const startedAt = Date.now();
   const usage: Usage = {
@@ -229,6 +233,7 @@ async function processCall(
       `[AI] Summary done call=${callId} audio=${Math.round(usage.audioSeconds)}s transcribe=${usage.transcribeMs}ms ` +
         `analysis=${usage.summaryMs}ms tokens=${usage.promptTokens}+${usage.completionTokens}`,
     );
+    return 'COMPLETED';
   } catch (err: any) {
     const known = err instanceof AiSummaryError;
     console.error(`[AI] Summary failed call=${callId} code=${known ? err.code : err?.name || 'Error'}`);
@@ -238,6 +243,7 @@ async function processCall(
       errorCode: known ? err.code : 'INTERNAL',
       errorMessage: known ? err.message : 'Something went wrong while creating the summary.',
     }).catch(() => {});
+    return 'FAILED';
   } finally {
     clearInterval(heartbeat);
   }
